@@ -1,10 +1,14 @@
 import datetime as dt
+import io
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import types
 import unittest
+import warnings
+from contextlib import redirect_stderr
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,6 +29,16 @@ def write_jpeg(path, taken=None, colour=(1, 2, 3)):
         exif.get_ifd(0x8769)[0x9003] = taken
         exif[0x8769] = exif.get_ifd(0x8769)
     Image.new("RGB", (8, 8), colour).save(path, "JPEG", exif=exif)
+
+
+def write_warning_jpeg(path):
+    """Malformed scalar EXIF tags with three entries, parsed lazily by Pillow."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    exif = b"Exif\0\0II*\0\x08\0\0\0" + struct.pack("<H", 2)
+    for tag in (0x010E, 0x0112):
+        exif += struct.pack("<HHII", tag, 3, 3, 38)
+    exif += b"\0" * 4 + struct.pack("<HHH", 1, 2, 3)
+    Image.new("RGB", (8, 8)).save(path, "JPEG", exif=exif)
 
 
 class NameAndFolderDateTests(unittest.TestCase):
@@ -94,6 +108,32 @@ class IndexTestCase(unittest.TestCase):
 
 
 class ScanTests(IndexTestCase):
+    def test_metadata_warning_identifies_the_image_and_scan_continues(self):
+        path = os.path.join(self.root, "20130331_120000.jpg")
+        write_warning_jpeg(path)
+        output = io.StringIO()
+        with warnings.catch_warnings(), redirect_stderr(output):
+            warnings.simplefilter("always")
+            (item,) = self.rescan().values()
+
+        self.assertEqual((item.date, item.date_source), (dt.datetime(2013, 3, 31, 12), "filename"))
+        self.assertIn(path, output.getvalue())
+        self.assertIn("reading image metadata", output.getvalue())
+        self.assertIn("Metadata Warning, tag 270 had too many entries: 3, expected 1", output.getvalue())
+
+    def test_unreadable_metadata_reports_path_and_error_without_stopping_scan(self):
+        path = os.path.join(self.root, "20130331_120000.jpg")
+        with open(path, "wb") as file:
+            file.write(b"not an image")
+        output = io.StringIO()
+        with redirect_stderr(output):
+            (item,) = self.rescan().values()
+
+        self.assertEqual((item.date, item.date_source), (dt.datetime(2013, 3, 31, 12), "filename"))
+        self.assertIn(path, output.getvalue())
+        self.assertIn("Could not read image metadata", output.getvalue())
+        self.assertIn("UnidentifiedImageError", output.getvalue())
+
     def test_sidecar_date_wins_over_exif_and_file_name(self):
         self.photo("20200101_120000000_iOS.jpg", taken="2018:02:03 04:05:06")
         library.write_json(os.path.join(self.root, "20200101_120000000_iOS.json"),

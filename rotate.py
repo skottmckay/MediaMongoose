@@ -24,7 +24,7 @@ import uuid
 from PIL import Image, ImageChops
 from PIL.PngImagePlugin import PngInfo
 
-from repo_modules import video_convert
+from repo_modules import media_metadata, video_convert
 
 ORIENTATION = 0x0112
 # EXIF orientation after turning the displayed picture 90 degrees clockwise (1 = as stored, 6 = stored turned 90 cw, ...)
@@ -208,7 +208,7 @@ def _entry(order, value):
 
 def _rotate_png(path, out):
     try:
-        with Image.open(path) as im:
+        with media_metadata.image_warnings(path, "rotating PNG"), Image.open(path) as im:
             if im.format != "PNG" or getattr(im, "n_frames", 1) > 1:
                 raise Unsupported("not a still PNG")
             im.load()

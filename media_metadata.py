@@ -1,10 +1,39 @@
-"""Shared capture-date, GPS, video-probing and import-naming helpers."""
+"""Shared capture-date, GPS, image-warning, video-probing and import-naming helpers."""
 import datetime as dt
 import json
 import math
 import os
 import re
 import subprocess
+import warnings
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+_image_warning_context = ContextVar("image_warning_context", default=None)
+_original_showwarning = warnings.showwarning
+
+
+def _show_image_warning(message, category, filename, lineno, file=None, line=None):
+    context = _image_warning_context.get()
+    if context is not None:
+        path, operation = context
+        message = "%s [%s: %s]" % (message, operation, path)
+    _original_showwarning(message, category, filename, lineno, file, line)
+
+
+# The hook is process-wide; the media context must stay local to each worker.
+warnings.showwarning = _show_image_warning
+
+
+@contextmanager
+def image_warnings(path, operation):
+    """Include the original media path and operation in warnings, including lazy EXIF reads."""
+    token = _image_warning_context.set((os.path.abspath(path), operation))
+    try:
+        yield
+    finally:
+        _image_warning_context.reset(token)
+
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif"}
 VIDEO_EXTS = {".avi", ".mov", ".m4v", ".mp4"}

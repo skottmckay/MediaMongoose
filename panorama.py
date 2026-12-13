@@ -10,7 +10,7 @@ from PIL import Image, ImageOps
 
 import library
 import programs
-from repo_modules import photo_id
+from repo_modules import media_metadata, photo_id
 
 MAX_GAP = 60
 TOOLS = ("pto_gen", "cpfind", "cpclean", "checkpto", "autooptimiser", "pano_modify", "nona", "enblend")
@@ -74,7 +74,7 @@ def run(executable, args, work):
 
 
 def prepare(item, path):
-    with Image.open(item.path) as original:
+    with media_metadata.image_warnings(item.path, "preparing panorama input"), Image.open(item.path) as original:
         if original.format != "MPO" and getattr(original, "n_frames", 1) != 1:
             raise PanoramaError("Animated images cannot be stitched: %s" % os.path.basename(item.path))
         image = ImageOps.exif_transpose(original)
@@ -120,7 +120,7 @@ def stitch(items, work):
     blended = os.path.join(work, "blended.tif")
     call("enblend", "--compression=LZW", "-o", blended, *remapped)
     output = os.path.join(work, "panorama.jpg")
-    with Image.open(blended) as image:
+    with media_metadata.image_warnings(blended, "rendering panorama"), Image.open(blended) as image:
         image.load()
         exif = Image.Exif()
         taken = items[0].date.strftime("%Y:%m:%d %H:%M:%S")

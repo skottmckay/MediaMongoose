@@ -14,6 +14,8 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import warnings
+from contextlib import redirect_stderr
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -35,7 +37,7 @@ import shellthumb  # noqa: E402
 import trim  # noqa: E402
 import video_convert  # noqa: E402  (iphoto, on the path through library)
 import warm_thumbnails  # noqa: E402
-from test_library import write_jpeg  # noqa: E402
+from test_library import write_jpeg, write_warning_jpeg  # noqa: E402
 
 pillow_heif.register_heif_opener()
 
@@ -179,6 +181,31 @@ class Viewer:
 
     def keys(self, collection=None):
         return [row[0] for row in self.rows(collection)]
+
+
+class ImageWarningTests(unittest.TestCase):
+    def test_thumbnail_and_display_warnings_identify_the_original_image(self):
+        viewer = Viewer()
+        self.addCleanup(viewer.close)
+        path = viewer.path("warning.jpg")
+        write_warning_jpeg(path)
+        library.write_json(viewer.path("warning.json"),
+                           {"id": "warning-photo", "date_taken": "2013-03-31T12:00:00", "rotation": 90})
+        viewer.start()
+
+        for route, operation in (("thumb", "generating thumbnail"), ("media", "rendering display image")):
+            with self.subTest(operation=operation):
+                output = io.StringIO()
+                with warnings.catch_warnings(), redirect_stderr(output):
+                    warnings.simplefilter("always")
+                    status, headers, body = viewer.request("GET", "/%s/%s" % (route, viewer.key("warning.jpg")))
+
+                self.assertEqual((status, headers["Content-Type"]), (200, "image/jpeg"))
+                with Image.open(io.BytesIO(body)) as image:
+                    self.assertEqual(image.size, (8, 8))
+                self.assertIn(path, output.getvalue())
+                self.assertIn(operation, output.getvalue())
+                self.assertIn("Metadata Warning, tag 274 had too many entries: 3, expected 1", output.getvalue())
 
 
 class ReadTests(unittest.TestCase):

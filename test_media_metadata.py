@@ -1,10 +1,62 @@
 import datetime as dt
+import io
 import json
 import os
+import threading
 import unittest
+import warnings
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
 from unittest import mock
 
 import media_metadata as metadata
+
+
+class ImageWarningTests(unittest.TestCase):
+    def test_concurrent_image_warnings_keep_their_own_paths_and_operations(self):
+        barrier = threading.Barrier(2)
+        paths = [os.path.abspath(name) for name in ("first.jpg", "second.jpg")]
+
+        def warn(index):
+            with metadata.image_warnings(paths[index], "operation %d" % index):
+                barrier.wait(timeout=5)
+                warnings.warn_explicit("Metadata Warning, tag 2 had too many entries: 3, expected 1",
+                                       UserWarning, "PIL warning source", 773)
+
+        output = io.StringIO()
+        with warnings.catch_warnings(), redirect_stderr(output):
+            warnings.simplefilter("always")
+            with ThreadPoolExecutor(2) as pool:
+                list(pool.map(warn, range(2)))
+
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        for index, path in enumerate(paths):
+            line = next(line for line in lines if path in line)
+            self.assertIn("operation %d" % index, line)
+            self.assertIn("UserWarning: Metadata Warning, tag 2 had too many entries: 3, expected 1", line)
+            self.assertNotIn(paths[1 - index], line)
+
+    def test_nested_context_is_restored_after_an_exception_and_does_not_leak(self):
+        outer, inner = (os.path.abspath(name) for name in ("outer.jpg", "inner.jpg"))
+        output = io.StringIO()
+        with warnings.catch_warnings(), redirect_stderr(output):
+            warnings.simplefilter("always")
+            with metadata.image_warnings(outer, "outer operation"):
+                with self.assertRaisesRegex(ValueError, "failed"):
+                    with metadata.image_warnings(inner, "inner operation"):
+                        warnings.warn_explicit("inner warning", UserWarning, "warning source", 1)
+                        raise ValueError("failed")
+                warnings.warn_explicit("outer warning", UserWarning, "warning source", 1)
+            warnings.warn_explicit("unrelated warning", UserWarning, "warning source", 1)
+
+        inner_line, outer_line, unrelated_line = output.getvalue().splitlines()
+        self.assertIn("[inner operation: %s]" % inner, inner_line)
+        self.assertIn("[outer operation: %s]" % outer, outer_line)
+        self.assertNotIn(inner, outer_line)
+        self.assertNotIn(outer, unrelated_line)
+        self.assertNotIn(inner, unrelated_line)
+        self.assertIn("UserWarning: unrelated warning", unrelated_line)
 
 
 class DateTests(unittest.TestCase):

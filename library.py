@@ -236,12 +236,13 @@ def clean_text(value):
 def probe_image(path):
     """{'taken', 'location', 'description'}; empty values when the file has no EXIF or is unreadable."""
     try:
-        with Image.open(path) as im:
+        with fo.image_warnings(path, "reading image metadata"), Image.open(path) as im:
             exif = im.getexif()
             return {"taken": fo.parse_exif_datetime(exif.get_ifd(0x8769).get(0x9003)),
                     "location": fo.exif_location(exif.get_ifd(0x8825)),
                     "description": clean_text(exif.get(0x010E))}
-    except Exception:  # a damaged file must not stop the scan; it simply has no EXIF
+    except Exception as e:  # a damaged file must not stop the scan; it simply has no EXIF
+        print("Could not read image metadata for %s: %s: %s" % (path, type(e).__name__, e), file=sys.stderr)
         return {"taken": None, "location": None, "description": ""}
 
 

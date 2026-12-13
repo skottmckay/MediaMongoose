@@ -234,6 +234,10 @@ libraries' cache and are not attributable; they are regenerated on demand if del
   or use `--folder`; the example file is not loaded automatically.
 - For import errors, install requirements with the same Python interpreter used to start the viewer.
   For video/panorama errors, check the external tools in the same terminal, then restart.
+- Image warnings printed in the terminal include the media's full path and operation (for example,
+  generating a thumbnail), alongside Pillow's warning details. A metadata warning does not necessarily mean
+  the image cannot be displayed. Unreadable image metadata is also reported with its path and error;
+  scanning continues using the normal date fallbacks. Restart after updating to get these diagnostics.
 - A normal config-based viewer fails if its port is busy. Use `--port N` or stop only your own earlier
   process; never terminate an unknown listener. `--port 0 --no-browser` is useful for isolated checks.
 - The server is a local application on loopback, not a hosted, multi-user photo service. Do not expose it

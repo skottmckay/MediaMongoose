@@ -173,7 +173,7 @@ class Media:
         return im.convert("RGB")
 
     def _image_thumb(self, path, out, size, rotation=0):
-        with Image.open(path) as im:
+        with media_metadata.image_warnings(path, "generating thumbnail"), Image.open(path) as im:
             if im.format == "JPEG":
                 im.draft("RGB", (size, size))
             im = ImageOps.exif_transpose(im)
@@ -202,7 +202,7 @@ class Media:
                     os.makedirs(os.path.dirname(out), exist_ok=True)
                     tmp = tmp_name(out)
                     try:
-                        with Image.open(item.path) as im:
+                        with media_metadata.image_warnings(item.path, "rendering display image"), Image.open(item.path) as im:
                             turned = self._turn(ImageOps.exif_transpose(im), item.rotation)
                             self._flatten(turned).save(tmp, "JPEG", quality=90)
                         os.replace(tmp, out)
