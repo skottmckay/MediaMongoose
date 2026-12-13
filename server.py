@@ -169,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
     def thumb(self, query, key):
         item = self.app.item(key)
         try:
-            path = self.app.media.thumbnail(item, int(query.get("s", 256)))
+            path = self.app.media.thumbnail(item, int(query.get("s", 256)), allow_download=True)
         except media.NoPreview as e:
             return self.send_json({"error": str(e)}, 404)
         except Exception as e:

@@ -130,7 +130,7 @@ function makeTile(idx) {
   img.addEventListener('error', () => tile.classList.add(item.flags & 2 ? 'offline' : 'broken'));
   tile.append(img);
   if (item.video) tile.append(el('span', {class: 'badge play'}, icon('play', 14)));
-  if (item.flags & 2) tile.append(el('span', {class: 'badge cloud', title: 'Online-only in OneDrive: opening it downloads it'}, icon('cloud', 14)));
+  if (item.flags & 2) tile.append(el('span', {class: 'badge cloud', title: 'Cloud original: thumbnails may download it if no preview is cached'}, icon('cloud', 14)));
   paint(tile);
   return tile;
 }

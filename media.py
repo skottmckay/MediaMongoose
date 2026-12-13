@@ -7,9 +7,9 @@ under <app dir>\\cache and is safe to delete.
     (H.264, or HEVC when the browser says it can, with AAC/MP3 audio, in an MP4/MOV/M4V container),
     otherwise it is converted to an H.264/AAC MP4 in the background.
 
-A thumbnail never reads an online-only OneDrive file, as that would download it: it comes from the cache, or from
-the Windows shell (shellthumb.py, only for OneDrive's RECALL_ON_DATA_ACCESS placeholders), or is refused with
-NoPreview.
+Thumbnails prefer the cache or the Windows shell (shellthumb.py, only for OneDrive's
+RECALL_ON_DATA_ACCESS placeholders). Reading an online-only original requires allow_download=True;
+background callers otherwise receive NoPreview.
 """
 import hashlib
 import json
@@ -94,14 +94,18 @@ class Media:
 
     # ---- images ----
 
-    def thumbnail(self, item, size=256):
+    def thumbnail(self, item, size=256, *, allow_download=False):
         size = THUMB_SIZES[-1] if size > THUMB_SIZES[0] else THUMB_SIZES[0]
         stamp = self._stamp(item)
         out = self._cached("thumbs", stamp + (size,), ".jpg")
         if os.path.exists(out):
             return out
         if not library.is_local(item.path):
-            return self._online_only_thumbnail(item, stamp, size, out)
+            try:
+                return self._online_only_thumbnail(item, stamp, size, out)
+            except NoPreview:
+                if not allow_download:
+                    raise
         with self.slots:
             if not os.path.exists(out):
                 os.makedirs(os.path.dirname(out), exist_ok=True)

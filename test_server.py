@@ -504,14 +504,15 @@ class MacOpenedSidecarTests(unittest.TestCase):
 
 
 class OnlineOnlyTests(unittest.TestCase):
-    """A thumbnail of an online-only OneDrive file must not read the file (that would download it). The shell
-    and the file attributes are faked."""
+    """Prefer cached/shell previews, with downloads allowed only for browser thumbnail requests.
+    The shell and the file attributes are faked."""
 
     @classmethod
     def setUpClass(cls):
         cls.v = v = Viewer()
         try:
-            for n, name in enumerate(("cached", "shell", "none", "local", "fallback", "fallback2"), 1):
+            for n, name in enumerate(("cached", "shell", "none", "local", "fallback", "fallback2",
+                                      "download", "unknown", "failed"), 1):
                 v.jpeg("%s.jpg" % name, "2020:01:0%d 00:00:00" % n, (n, n, n))
             v.start()
         except BaseException:
@@ -567,13 +568,16 @@ class OnlineOnlyTests(unittest.TestCase):
         self.assertEqual(self.shell_calls, [("shell.jpg", 256)] * 3)
         read_the_file.assert_not_called()
 
-    def test_no_preview_is_a_404_and_is_not_asked_for_again(self):
+    def test_background_no_preview_is_not_asked_for_again(self):
         self.offline.add(self.v.path("none.jpg"))
+        app = self.v.server.app
+        item = app.item(self.v.key("none.jpg"))
 
         with mock.patch.object(media.Media, "_image_thumb", autospec=True) as read_the_file:
-            first, second = self.thumb("none.jpg"), self.thumb("none.jpg")
+            for _ in range(2):
+                with self.assertRaises(media.NoPreview):
+                    app.media.thumbnail(item)
 
-        self.assertEqual((first[0], second[0]), (404, 404))
         self.assertEqual(len(self.shell_calls), media.SHELL_ATTEMPTS)
         read_the_file.assert_not_called()
 
@@ -597,8 +601,39 @@ class OnlineOnlyTests(unittest.TestCase):
         self.offline.add(self.v.path("none.jpg"))
         self.other_offline.add(self.v.path("none.jpg"))
 
-        self.assertEqual(self.thumb("none.jpg")[0], 404)
+        app = self.v.server.app
+        with self.assertRaises(media.NoPreview):
+            app.media.thumbnail(app.item(self.v.key("none.jpg")))
         self.assertEqual(self.shell_calls, [])
+
+    def test_browser_downloads_only_after_shell_preview_fails_and_caches_the_result(self):
+        self.offline.add(self.v.path("download.jpg"))
+
+        status, headers, body = self.thumb("download.jpg")
+
+        self.assertEqual((status, headers["Content-Type"]), (200, "image/jpeg"))
+        with Image.open(io.BytesIO(body)) as im:
+            self.assertEqual(im.format, "JPEG")
+        self.assertEqual(len(self.shell_calls), media.SHELL_ATTEMPTS)
+        with mock.patch.object(media.Media, "_image_thumb", autospec=True) as read_the_file:
+            self.assertEqual(self.thumb("download.jpg")[0], 200)
+        read_the_file.assert_not_called()
+        self.assertEqual(len(self.shell_calls), media.SHELL_ATTEMPTS)
+
+    def test_browser_can_read_provider_unknown_original_without_using_windows_shell(self):
+        self.offline.add(self.v.path("unknown.jpg"))
+        self.other_offline.add(self.v.path("unknown.jpg"))
+
+        self.assertEqual(self.thumb("unknown.jpg")[0], 200)
+        self.assertEqual(self.shell_calls, [])
+
+    def test_download_or_decode_failure_is_reported(self):
+        self.offline.add(self.v.path("failed.jpg"))
+        self.other_offline.add(self.v.path("failed.jpg"))
+        with mock.patch.object(media.Media, "_image_thumb", side_effect=OSError("download failed")):
+            status, _, body = self.thumb("failed.jpg")
+        self.assertEqual(status, 500)
+        self.assertEqual(json.loads(body)["error"], "OSError: download failed")
 
     def test_local_files_never_use_the_shell(self):
         self.assertEqual(self.thumb("local.jpg")[0], 200)

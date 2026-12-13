@@ -459,9 +459,12 @@ The global sidecars no longer keep the historical `albums` and `flickr_ids` fiel
 Collections and identity is in `id`. Keep any legacy Flickr aliases or original album membership needed for
 archival lookups outside the indexed media tree, not as editable per-photo metadata.
 
-OneDrive online-only files are marked with a cloud badge. Their grid thumbnails never download the file: they come
-from the thumbnail cache, or else from the Windows shell, which gets them from OneDrive (`shellthumb.py`; the first
-one can take a second or two), or else the tile just shows a cloud. The shell is only asked about OneDrive's
+Cloud originals are marked with a cloud badge. Grid thumbnail requests first try the thumbnail cache
+(including the other cached size), or the Windows shell, which gets previews from OneDrive
+(`shellthumb.py`; the first one can take a second or two). If neither supplies a preview, the viewer reads the
+original to generate and cache a thumbnail, which may download it. This includes tiles prefetched just outside
+the visible grid. Background thumbnail warming and collection previews do not download originals.
+The shell is only asked about OneDrive's
 `RECALL_ON_DATA_ACCESS` placeholders. (The `RECALL_ON_OPEN` attribute that Windows reports on many local files under
 the local library is not a cloud state and is ignored.)
 Opening the photo or playing the video does download it. `python warm_thumbnails.py` fills the cache for everything
@@ -469,7 +472,7 @@ that is local now, so each file still has a thumbnail if it later goes online-on
 Dates of such files come from the file name until they are local, then from EXIF (Rescan picks that up).
 On Windows, JSON sidecars are read even when online-only: downloading that small metadata file retains IDs,
 capture dates, rotation and collection membership without downloading the photo/video itself. macOS keeps
-the no-read rule during indexing and grid browsing, but opening or playing an item explicitly downloads and
+sidecars unread during indexing and grid browsing unless they are known-local, but opening or playing an item explicitly downloads and
 loads its existing sidecar before the original is served. This preserves the media/metadata pair needed for
 rotation, editing and collection membership after an on-demand download.
 
@@ -503,8 +506,8 @@ Safari playback and removable volumes; see the exact status below rather than in
 | Local files and configuration | Native absolute paths, spaces/Unicode, case-sensitive directories and literal backslashes are supported. `--folder` and manual config work without OneDrive. The macOS default app directory is `~/Library/Application Support/MediaViewer`; existing installs must be moved manually when changing from an older checkout. |
 | Delete, Undo and trim recovery | macOS uses Foundation's native Trash result URL and restores that exact item, including sidecar pairs, partial batches, collisions and missing parents. If File Provider rejects the Foundation operation, the viewer asks Finder to move the item and captures Finder's exact Trash path instead. Windows `$I/$R` behavior is retained. |
 | iCloud originals | Foundation's ubiquitous-item download-status key is checked before indexing/probing, sidecar identity creation, thumbnail warming, trim and panorama input. An indeterminate iCloud state fails closed. Opening, playing or exporting can intentionally request the original and trigger download. |
-| OneDrive/File Provider originals | macOS `SF_DATALESS` flags and provider-related xattrs fail closed when Foundation does not prove the item local. Trash operations resolve the `~/OneDrive` symlink to its CloudStorage target. Grid scans do not hydrate originals or sidecars; explicit opening/playing or deletion downloads and handles the existing sidecar with the media. Cached previews are reused; otherwise the UI reports that no safe thumbnail is available. |
-| Cloud thumbnails without downloading | Windows shell thumbnails remain Windows-only. No unverified macOS provider thumbnail API is called: cached previews are safe, and unknown/online-only files produce an explicit unavailable response. This is safe but not uncached provider-thumbnail parity. |
+| OneDrive/File Provider originals | macOS `SF_DATALESS` flags and provider-related xattrs fail closed when Foundation does not prove the item local. Trash operations resolve the `~/OneDrive` symlink to its CloudStorage target. Index scans do not hydrate originals or sidecars; explicit opening/playing or deletion downloads and handles the existing sidecar with the media. Browser thumbnail requests reuse cached previews first, then may download the original. |
+| Cloud thumbnails without downloading | Windows shell thumbnails remain Windows-only. No unverified macOS provider thumbnail API is called: cached previews avoid downloads, but uncached browser thumbnail requests may download originals. Background warming and collection preview generation still require local originals or safe cached/shell previews. |
 | Videos | Apple Silicon and Intel Homebrew locations are discovered. Rotation validates packet hashes while allowing FFmpeg 9's added display-matrix side-data hash. Playback fallback, audio and H.264 fixtures are covered; Safari and device-specific HDR/H.265 decoding still need a smoke test. |
 | Panoramas | All eight CLI tools are checked in PATH, Hugin app bundles and the `danwald/hugin` Homebrew prefix. Hugin 2026.0.0 was built from source on Apple Silicon and validated with a real 1877×896 stitch; the third-party Homebrew formula itself currently needs compatibility patches for Homebrew 7. Scratch cleanup and publication are covered by portable tests. |
 | Input and permissions | Selection, save, Undo and grid zoom accept Command as well as Control. Normal Control behavior is preserved, and native folder-permission errors are shown. The viewer does not request broad Full Disk Access. |

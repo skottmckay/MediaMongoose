@@ -98,7 +98,7 @@ function summary(d) {
       attrs: c => ({title: 'Show this collection', onclick: () => emit('open-collection', c.id)})})));
   }
   out.push(row('File', el('div', {}, d.rel.split(/[\\/]/).pop()), el('div', {class: 'note'}, `${d.root} · ${fmtSize(d.size)}`),
-    d.local ? null : el('div', {class: 'note'}, 'Online-only in OneDrive; opening it downloads it.')));
+    d.local ? null : el('div', {class: 'note'}, 'Cloud original; opening it or generating an uncached thumbnail may download it.')));
   out.push(el('div', {class: 'editor-actions'},
     el('button', {onclick: () => { allMeta = true; render(); }}, icon('edit', 14), ' Edit metadata')));
   return el('div', {}, out);
