@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Media viewer</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header id="toolbar">
+  <div class="group" id="collection-group">
+    <select id="collection-select" title="Show every photo, or just one collection"></select>
+    <button id="coll-rename" class="icon-btn" title="Rename this collection" hidden></button>
+    <button id="coll-delete" class="icon-btn" title="Delete this collection (the photos are kept)" hidden></button>
+  </div>
+  <div class="group seg" id="view-group">
+    <button id="btn-grid" title="Thumbnails (Esc)"></button>
+    <button id="btn-single" title="One photo at a time (Enter)"></button>
+    <button id="btn-collections" title="All the collections (K)"></button>
+  </div>
+  <div class="group" id="zoom-group">
+    <button id="zoom-out" class="icon-btn" title="Smaller thumbnails (-, or Ctrl/Command+wheel)"></button>
+    <span id="zoom-label"></span>
+    <button id="zoom-in" class="icon-btn" title="Larger thumbnails (+, or Ctrl/Command+wheel)"></button>
+  </div>
+  <button id="btn-date" title="Go to a year, month or day (J)"></button>
+  <div class="group" id="selection-actions" hidden>
+    <span id="sel-count"></span>
+    <button data-act="add" title="Add the selection to a collection (C)"></button>
+    <button data-act="new" title="Make a new collection from the selection"></button>
+    <button data-act="remove" title="Take the selection out of this collection" hidden></button>
+    <button data-act="panorama" title="Create a panorama from photos taken at most 60 seconds apart (between each consecutive photo)" disabled></button>
+    <button data-act="export" title="Export one selected collection to an external folder" hidden disabled></button>
+    <button data-act="delete" class="danger" title="Move the selection to Trash (Delete)"></button>
+    <button data-act="clear" title="Clear the selection (Esc)"></button>
+  </div>
+  <div class="spacer"></div>
+  <button id="btn-cleanup" title="Preview and remove missing references from all collections" hidden></button>
+  <button id="btn-undo" title="Undo the last delete or trim (Ctrl+Z)" hidden></button>
+  <span id="scan-status"></span>
+  <button id="btn-rescan" class="icon-btn" title="Rescan the folders"></button>
+  <button id="btn-panel" class="icon-btn" title="Show or hide the details panel (I)"></button>
+</header>
+
+<div id="main">
+  <div id="content">
+    <div id="grid" tabindex="0"><div id="grid-spacer"></div></div>
+    <div id="single" hidden>
+      <div id="stage">
+        <img id="photo" alt="" hidden>
+        <video id="video" controls playsinline hidden></video>
+        <div id="stage-msg"></div>
+      </div>
+      <button id="prev" class="nav-btn" title="Previous (Left)"></button>
+      <button id="next" class="nav-btn" title="Next (Right)"></button>
+      <button id="rotate" class="stage-btn" title="Rotate 90° clockwise and save (R)" hidden></button>
+      <button id="trim" class="stage-btn" title="Trim this video (T)" hidden></button>
+    </div>
+    <div id="collections" tabindex="-1" hidden></div>
+    <div id="empty" hidden></div>
+    <div id="loading"><div id="loading-text">Starting…</div></div>
+  </div>
+  <aside id="panel"></aside>
+</div>
+
+<footer id="statusbar">
+  <span id="path"></span>
+  <span id="position"></span>
+</footer>
+<div id="toasts"></div>
+<div id="modal-root"></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,153 @@
+"""Shared capture-date, GPS, video-probing and import-naming helpers."""
+import datetime as dt
+import json
+import math
+import os
+import re
+import subprocess
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif"}
+VIDEO_EXTS = {".avi", ".mov", ".m4v", ".mp4"}
+BROWSER_AUDIO_CODECS = {"aac", "mp3"}
+MIN_YEAR = 1990
+MAX_PATH = 240
+
+EXIF_DATE = re.compile(r"(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)")
+APPLE_LOCAL = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)")
+ISO6709 = re.compile(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)")
+UTC_OFFSET = re.compile(r"([+-])(\d\d):?(\d\d)")
+
+
+def load_json(path):
+    with open(path, encoding="utf-8-sig") as f:
+        return json.load(f)
+
+
+def parse_exif_datetime(value):
+    """'2005:12:17 20:59:32' -> datetime. Junk such as NUL padding or 0000:00:00 gives None."""
+    if not isinstance(value, str):
+        return None
+    m = EXIF_DATE.fullmatch(value.strip("\x00 "))
+    if not m:
+        return None
+    try:
+        return dt.datetime(*map(int, m.groups()))
+    except ValueError:
+        return None
+
+
+def parse_utc_offset(value):
+    m = UTC_OFFSET.fullmatch(value)
+    if not m:
+        raise ValueError("bad utc_offset %r (expected e.g. -07:00)" % value)
+    delta = dt.timedelta(hours=int(m[2]), minutes=int(m[3]))
+    return -delta if m[1] == "-" else delta
+
+
+def _container_time(raw):
+    # ffprobe joins duplicate header/metadata creation_time values with ';'; the header is first.
+    try:
+        return dt.datetime.fromisoformat(raw.split(";")[0]).replace(tzinfo=None)
+    except (TypeError, ValueError):
+        return None
+
+
+def resolve_video_time(tags, utc_offset=None):
+    """Container tags -> (local wall-clock datetime, date_source, flag) or None.
+
+    AVI creation_time is naive local time. iPhone MOVs carry a local time with offset in
+    com.apple.quicktime.creationdate. Other containers can mark local camera times as UTC,
+    so a 'Z' is treated as wall-clock unless an explicit utc_offset override says otherwise.
+    """
+    raw = tags.get("creation_time")
+    created = _container_time(raw) if raw else None
+    if utc_offset is not None and created:
+        return created + utc_offset, "video_utc", None
+    apple = APPLE_LOCAL.match(tags.get("com.apple.quicktime.creationdate") or "")
+    if apple:
+        return dt.datetime.fromisoformat(apple.group(1)), "video", None
+    if created:
+        return created, "video", ("utc_marker_treated_as_local" if raw.endswith("Z") else None)
+    return None
+
+
+def make_location(lat, lon, source):
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return None
+    if abs(lat) > 90 or abs(lon) > 180 or (lat == 0 and lon == 0):
+        return None
+    return {"lat": round(lat, 6), "lon": round(lon, 6), "source": source}
+
+
+def _ref(value, allowed):
+    if isinstance(value, bytes):
+        value = value.decode("ascii", "ignore")
+    value = value.strip("\x00 ").upper() if isinstance(value, str) else ""
+    return value if value and value in allowed else None
+
+
+def _dms_to_degrees(dms):
+    d, m, s = (float(x) for x in dms)
+    return d + m / 60 + s / 3600
+
+
+def exif_location(gps):
+    """EXIF GPS IFD -> location. Missing N/S/E/W references are assumed to be N and W."""
+    if not gps or 2 not in gps or 4 not in gps:
+        return None
+    try:
+        lat, lon = _dms_to_degrees(gps[2]), _dms_to_degrees(gps[4])
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    lat_ref, lon_ref = _ref(gps.get(1), "NS"), _ref(gps.get(3), "EW")
+    if lat_ref == "S":
+        lat = -lat
+    if lon_ref != "E":
+        lon = -lon
+    assumed = lat_ref is None or lon_ref is None
+    return make_location(lat, lon, "exif_assumed_nw" if assumed else "exif")
+
+
+def parse_iso6709(value):
+    """'-28.0733+153.4105+000.000/' (Apple quicktime location) -> location."""
+    m = ISO6709.match(value or "")
+    return make_location(float(m[1]), float(m[2]), "video") if m else None
+
+
+def playback_streams(streams):
+    """First video and a browser-compatible audio track, or the first audio if none is compatible."""
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    audio = [s for s in streams if s.get("codec_type") == "audio"]
+    chosen = next((s for s in audio if s.get("codec_name") in BROWSER_AUDIO_CODECS),
+                  audio[0] if audio else None)
+    return video, chosen
+
+
+def probe_video(path, ffprobe):
+    proc = subprocess.run([ffprobe, "-v", "quiet", "-print_format", "json", "-show_format",
+                           "-show_streams", path], capture_output=True, text=True)
+    if proc.returncode:
+        return {"error": "ffprobe exit code %d" % proc.returncode}
+    info = json.loads(proc.stdout)
+    tags = {}
+    streams = info.get("streams", [])
+    for stream in streams:
+        tags.update({k.lower(): v for k, v in stream.get("tags", {}).items()})
+    video, audio = playback_streams(streams)
+    tags.update({k.lower(): v for k, v in info.get("format", {}).get("tags", {}).items()})
+    try:
+        duration = float(info.get("format", {}).get("duration"))
+    except (TypeError, ValueError):
+        duration = None
+    return {"tags": tags, "location": parse_iso6709(tags.get("com.apple.quicktime.location.iso6709")),
+            "vcodec": video.get("codec_name") if video else None,
+            "acodec": audio.get("codec_name") if audio else None,
+            "audio_stream": audio.get("index") if audio else None, "duration": duration}
+
+
+def dest_names(dest, filename, when):
+    stem, ext = os.path.splitext(filename)
+    prefix = when.strftime("%Y%m%d-%H%M%S")
+    folder = os.path.join(dest, when.strftime("%Y"), when.strftime("%m"))
+    return (os.path.join(folder, "%s.%s%s" % (prefix, stem, ext.lower())),
+            os.path.join(folder, "%s.%s.json" % (prefix, stem)))

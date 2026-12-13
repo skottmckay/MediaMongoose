@@ -1,0 +1,87 @@
+import datetime as dt
+import json
+import os
+import unittest
+from unittest import mock
+
+import media_metadata as metadata
+
+
+class DateTests(unittest.TestCase):
+    def test_exif_junk_is_rejected(self):
+        self.assertIsNone(metadata.parse_exif_datetime("\x00" * 19))
+        self.assertIsNone(metadata.parse_exif_datetime("0000:00:00 00:00:00"))
+        self.assertEqual(metadata.parse_exif_datetime("2005:12:17 20:59:32"), dt.datetime(2005, 12, 17, 20, 59, 32))
+
+    def test_utc_override_crosses_back_over_midnight(self):
+        tags = {"creation_time": "2009-08-09T03:17:58.000000Z"}
+        when, source, flag = metadata.resolve_video_time(tags, metadata.parse_utc_offset("-07:00"))
+        self.assertEqual(when, dt.datetime(2009, 8, 8, 20, 17, 58))
+        self.assertEqual((source, flag), ("video_utc", None))
+
+    def test_apple_local_time_wins_over_utc(self):
+        tags = {"creation_time": "2011-11-11T02:13:50.000000Z",
+                "com.apple.quicktime.creationdate": "2011-11-11T12:13:50+1000"}
+        when, _, flag = metadata.resolve_video_time(tags)
+        self.assertEqual(when, dt.datetime(2011, 11, 11, 12, 13, 50))
+        self.assertIsNone(flag)
+
+    def test_utc_marker_without_override_is_local_and_flagged(self):
+        when, _, flag = metadata.resolve_video_time({"creation_time": "2010-11-24T18:58:24.000000Z"})
+        self.assertEqual(when, dt.datetime(2010, 11, 24, 18, 58, 24))
+        self.assertEqual(flag, "utc_marker_treated_as_local")
+
+    def test_naive_avi_time(self):
+        when, _, flag = metadata.resolve_video_time({"creation_time": "2003-02-23 17:46:05"})
+        self.assertEqual((when, flag), (dt.datetime(2003, 2, 23, 17, 46, 5), None))
+
+
+class LocationTests(unittest.TestCase):
+    def test_hemisphere_refs_set_signs(self):
+        gps = {1: "S", 2: (23.0, 30.0, 0.0), 3: "E", 4: (151.0, 0.0, 0.0)}
+        self.assertEqual(metadata.exif_location(gps), {"lat": -23.5, "lon": 151.0, "source": "exif"})
+
+    def test_missing_refs_assume_north_west(self):
+        loc = metadata.exif_location({2: (49.0, 14.76, 0.0), 4: (123.0, 10.19, 0.0)})
+        self.assertEqual(loc["source"], "exif_assumed_nw")
+        self.assertGreater(loc["lat"], 0)
+        self.assertLess(loc["lon"], 0)
+
+    def test_null_island_is_rejected(self):
+        self.assertIsNone(metadata.exif_location({1: "N", 2: (0.0, 0.0, 0.0), 3: "E", 4: (0.0, 0.0, 0.0)}))
+
+    def test_iso6709(self):
+        self.assertEqual(metadata.parse_iso6709("-28.0733+153.4105+000.000/"),
+                         {"lat": -28.0733, "lon": 153.4105, "source": "video"})
+
+
+class NamingTests(unittest.TestCase):
+    def test_capture_time_names_keep_the_original_stem_and_pair_the_sidecar(self):
+        media, sidecar = metadata.dest_names("library", "IMG_1234.JPG", dt.datetime(2005, 12, 17, 20, 59, 32))
+        self.assertEqual(media, os.path.join("library", "2005", "12", "20051217-205932.IMG_1234.jpg"))
+        self.assertEqual(sidecar, os.path.join("library", "2005", "12", "20051217-205932.IMG_1234.json"))
+
+
+class CodecTests(unittest.TestCase):
+    def test_compatible_audio_is_selected_in_either_stream_order(self):
+        for codecs in [("aac", "apple_apac"), ("apple_apac", "aac"), ("apple_apac", "mp3")]:
+            with self.subTest(codecs=codecs):
+                streams = [{"index": 0, "codec_type": "video", "codec_name": "hevc"}]
+                streams += [{"index": i + 1, "codec_type": "audio", "codec_name": codec}
+                            for i, codec in enumerate(codecs)]
+                result = mock.Mock(returncode=0, stdout=json.dumps({"streams": streams}))
+                with mock.patch.object(metadata.subprocess, "run", return_value=result):
+                    found = metadata.probe_video("clip.mov", "ffprobe")
+                selected = next(i + 1 for i, codec in enumerate(codecs) if codec in {"aac", "mp3"})
+                self.assertEqual((found["vcodec"], found["acodec"], found["audio_stream"]),
+                                 ("hevc", codecs[selected - 1], selected))
+
+    def test_spatial_only_and_silent_video_remain_distinct(self):
+        video = {"index": 0, "codec_type": "video", "codec_name": "hevc"}
+        apac = {"index": 1, "codec_type": "audio", "codec_name": "apple_apac"}
+        self.assertEqual(metadata.playback_streams([video, apac]), (video, apac))
+        self.assertEqual(metadata.playback_streams([video]), (video, None))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,5 @@
+Pillow
+pillow-heif
+Send2Trash
+reverse_geocode
+pyobjc-framework-Cocoa; sys_platform == 'darwin'

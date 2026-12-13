@@ -1,0 +1,11 @@
+{
+  "roots": [
+    {
+      "name": "Photos",
+      "path": "C:\\Photos\\Library"
+    }
+  ],
+  "collections_dir": "C:\\Photos\\Collections",
+  "temp_dir": "C:\\MediaViewer\\Temp",
+  "port": 8765
+}

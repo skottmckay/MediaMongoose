@@ -1,0 +1,11 @@
+{
+  "roots": [
+    {
+      "name": "Photos",
+      "path": "/Users/you/Pictures/MediaViewer Library"
+    }
+  ],
+  "collections_dir": "/Users/you/Library/Application Support/MediaViewer/Collections",
+  "temp_dir": "/tmp/MediaViewer",
+  "port": 8765
+}
