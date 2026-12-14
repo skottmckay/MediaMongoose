@@ -2298,6 +2298,43 @@ class TrimTests(unittest.TestCase):
 
 
 class ServerLifecycleTests(unittest.TestCase):
+    def test_browser_disconnects_before_or_between_requests_are_quiet(self):
+        for after_request in (False, True):
+            for error in (ConnectionResetError, ConnectionAbortedError):
+                with self.subTest(after_request=after_request, error=error):
+                    handler = server.Handler.__new__(server.Handler)
+                    lines = [b"GET / HTTP/1.1\r\n", b"Host: localhost\r\n", b"\r\n"] if after_request else []
+                    handler.rfile = mock.Mock()
+                    handler.rfile.readline.side_effect = [*lines, error("browser disconnected")]
+                    handler.wfile = mock.Mock()
+                    handler.do_GET = mock.Mock()
+
+                    handler.handle()
+
+                    self.assertTrue(handler.close_connection)
+                    self.assertEqual(handler.do_GET.call_count, int(after_request))
+
+    def test_broken_pipe_while_responding_is_quiet(self):
+        handler = server.Handler.__new__(server.Handler)
+        handler.rfile = io.BytesIO(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        handler.wfile = mock.Mock()
+        handler.do_GET = mock.Mock(side_effect=BrokenPipeError("browser disconnected"))
+
+        handler.handle()
+
+        self.assertTrue(handler.close_connection)
+        handler.do_GET.assert_called_once_with()
+
+    def test_unrelated_request_errors_are_not_suppressed(self):
+        for error in (OSError(errno.EIO, "disk error"), RuntimeError("unexpected failure")):
+            with self.subTest(error=error):
+                handler = server.Handler.__new__(server.Handler)
+                handler.rfile = mock.Mock()
+                handler.rfile.readline.side_effect = error
+
+                with self.assertRaises(type(error)):
+                    handler.handle()
+
     def test_closing_server_closes_media_worker_pool(self):
         v = Viewer()
         self.addCleanup(v.close)

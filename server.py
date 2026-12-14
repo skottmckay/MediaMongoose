@@ -45,6 +45,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- plumbing
 
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            self.close_connection = True  # browsers can disconnect between keep-alive requests too
+
     def send_json(self, obj, status=200):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
