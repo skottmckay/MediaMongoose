@@ -192,6 +192,86 @@ async function browser() {
   };
 }
 
+test('date editor uses the original wall clock and follows the renamed item after saving', async () => {
+  const h = await browser();
+  h.seed([row('A')]);
+  h.route('GET', '/api/item/A/date', () => ({
+    date: '2020-12-10T02:09:44', original: '2020-12-10T12:09:44',
+    rel: '2020\\12\\20201210-020944.photo.jpg', organized: true, prefixed: true,
+  }));
+  h.route('GET', '/api/item/A/date?date=2020-12-10T12%3A09%3A44', () => ({
+    rel: '2020\\12\\20201210-120944.photo.jpg',
+  }));
+  h.route('PUT', '/api/item/A/date', () => ({key: 'B', changed: true, undo: {label: 'Changed date', count: 1}}));
+  h.route('GET', '/api/index', () => listing(null, [row('B')]));
+  const changing = h.actions.changeDate({key: 'A'});
+  await nextTurn();
+  await button(h.modal(), 'Use original time').fire('click');
+  await nextTurn();
+  assert.equal(h.modal().querySelector('input').value, '2020-12-10T12:09:44');
+  assert.match(h.modal().textContent, /20201210-120944/);
+  await button(h.modal(), 'Save').fire('click');
+  await changing;
+  assert.deepEqual(h.calls.find(call => call.method === 'PUT').body, {date_taken: '2020-12-10T12:09:44'});
+  assert.equal(h.current().key, 'B');
+  assert.equal(h.state.undo.count, 1);
+});
+
+test('date editor is available beside Taken in the Details panel', async () => {
+  const h = await browser();
+  h.seed([row('A')]);
+  h.route('GET', '/api/item/A', () => ({...detail('A'), key: 'A'}));
+  h.route('GET', '/api/item/A/date', () => ({
+    date: '2020-12-10T02:09:44', original: null, rel: 'photo.jpg', organized: false, prefixed: false,
+  }));
+  (await h.load('panel.js')).initPanel();
+  await h.runTimers(120);
+  await button(h.get('panel'), 'Change date and time').fire('click');
+  await nextTurn();
+  assert.equal(h.modal().querySelector('input').type, 'datetime-local');
+  await button(h.modal(), 'Cancel').fire('click');
+  await nextTurn();
+});
+
+test('date editor keeps failed saves open and prevents duplicate submissions', async () => {
+  const h = await browser(), save = deferred();
+  h.seed([row('A')]);
+  h.route('GET', '/api/item/A/date', () => ({
+    date: '2020-12-10T02:09:44', original: null, rel: 'holiday\\photo.jpg', organized: false, prefixed: false,
+  }));
+  h.route('PUT', '/api/item/A/date', () => save.promise);
+  const changing = h.actions.changeDate({key: 'A'});
+  await nextTurn();
+  assert.equal(button(h.modal(), 'Use original time').disabled, true);
+  assert.match(h.modal().textContent, /folder will not be changed/);
+  assert.match(h.modal().textContent, /No timestamp prefix will be added/);
+  const saving = button(h.modal(), 'Save').fire('click');
+  await button(h.modal(), 'Save').fire('click');
+  assert.equal(h.calls.filter(call => call.method === 'PUT').length, 1);
+  save.reject(new Error('Destination already exists'));
+  await saving;
+  assert.match(h.modal().textContent, /Destination already exists/);
+  assert.equal(button(h.modal(), 'Save').disabled, false);
+  await button(h.modal(), 'Cancel').fire('click');
+  await changing;
+});
+
+test('date editor refuses a stale item after navigation', async () => {
+  const h = await browser();
+  h.seed([row('A'), row('B')]);
+  h.route('GET', '/api/item/A/date', () => ({
+    date: '2020-12-10T02:09:44', original: null, rel: 'photo.jpg', organized: false, prefixed: false,
+  }));
+  const changing = h.actions.changeDate({key: 'A'});
+  await nextTurn();
+  h.navigation.setCurrent(1);
+  await button(h.modal(), 'Save').fire('click');
+  assert.equal(h.calls.filter(call => call.method === 'PUT').length, 0);
+  assert.match(h.modal().textContent, /current photo changed/);
+  await button(h.modal(), 'Cancel').fire('click');
+  await changing;
+});
+
 test('metadata sessions invalidate immediately and cannot save an old draft to the next item', async () => {
   const h = await browser(), bDetails = deferred(), savedB = deferred();
   h.seed([row('A'), row('B')]);

@@ -1,9 +1,11 @@
 """Application workflows for the local media viewer."""
 import dataclasses
+import datetime as dt
 import functools
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -25,7 +27,7 @@ from repo_modules import photo_id, video_convert
 
 PREDEFINED_FIELDS = ("title", "description", "tags", "people", "location", "place", "event", "comments", "notes",
                      "source")
-USER_LOCKED = (*library.READONLY_FIELDS, "rotation")
+USER_LOCKED = (*library.READONLY_FIELDS, "rotation", "date_history")
 UNDO_LIMIT = 50
 
 
@@ -176,6 +178,172 @@ class App:
         self.index.update_meta(item, changes, remove, locked=USER_LOCKED)
         return self.detail(key)
 
+    # ---- capture date ----
+
+    @staticmethod
+    def _capture_date(value):
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?", value):
+            raise ValueError("Enter a full local date and time: YYYY-MM-DDTHH:MM:SS (without a timezone).")
+        when = dt.datetime.fromisoformat(value)
+        if not library.valid_date(when):
+            raise ValueError("The capture year must be between %d and %d."
+                             % (library.fo.MIN_YEAR, dt.date.today().year + 1))
+        return when
+
+    def _date_target(self, item, when):
+        folder, name = os.path.split(item.rel)
+        parts = folder.split(os.sep) if folder else []
+        organized = (len(parts) >= 2 and re.fullmatch(r"\d{4}", parts[-2]) is not None
+                     and re.fullmatch(r"0[1-9]|1[0-2]", parts[-1]) is not None)
+        if organized:
+            parts[-2:] = [when.strftime("%Y"), when.strftime("%m")]
+            folder = os.path.join(*parts)
+        prefix = library.NAME_DATETIME.match(name)
+        if prefix:
+            try:
+                valid_prefix = library.valid_date(dt.datetime(*map(int, prefix.groups())))
+            except ValueError:
+                valid_prefix = False
+            if not valid_prefix:
+                prefix = None
+        if prefix:
+            name = when.strftime("%Y%m%d-%H%M%S") + name[prefix.end():]
+        rel = os.path.join(folder, name)
+        path = os.path.join(self.cfg.roots[item.root_index].path, rel)
+        if path == item.path:
+            sidecar = item.sidecar_target
+        elif os.path.basename(item.sidecar_target).lower() == os.path.basename(item.path).lower() + ".json":
+            sidecar = path + ".json"
+        else:
+            directory = os.path.dirname(path)
+            names = os.listdir(directory) if os.path.isdir(directory) else []
+            media_names = [n for n in names if library.kind_of(n) and os.path.join(directory, n) != item.path]
+            if name not in media_names:
+                media_names.append(name)
+            sidecar = os.path.join(directory, library.pick_sidecars(names, media_names)[name][1])
+        new = dataclasses.replace(item, key=library.item_key(item.root, rel), rel=rel, path=path,
+                                  sidecar=sidecar, sidecar_target=sidecar)
+        return new, bool(organized), bool(prefix)
+
+    def date_options(self, key, value=None):
+        item = self.item(key)
+        when = item.date if value is None else self._capture_date(value)
+        new, organized, prefixed = self._date_target(item, when)
+        result = {"date": when.isoformat(timespec="seconds"), "rel": new.rel,
+                  "organized": organized, "prefixed": prefixed}
+        if value is None:
+            data = library.read_sidecar(item.sidecar) if item.sidecar and library.can_read_sidecar(item.sidecar) else {}
+            original = library.sidecar_date({"date_taken": (data or {}).get("original_date_taken")})
+            if original is None and library.is_local(item.path):
+                if item.kind == "image":
+                    original = library.probe_image(item.path)["taken"]
+                else:
+                    found = library.fo.resolve_video_time(library.probe_video(item.path, self.index.ffprobe)["tags"])
+                    original = found[0] if found else None
+            result["original"] = original.isoformat(timespec="seconds") if library.valid_date(original) else None
+        return result
+
+    @staticmethod
+    def _check_date_target(old, new):
+        for source, target in ((old.path, new.path), (old.sidecar_target, new.sidecar_target)):
+            if os.path.normcase(source) != os.path.normcase(target) and os.path.lexists(target):
+                raise ValueError("Cannot change the date: %s already exists." % target)
+
+    @staticmethod
+    def _move_date_file(source, target):
+        if os.path.lexists(target):
+            raise FileExistsError("Cannot move to an existing file: %s" % target)
+        if sys.platform == "win32":
+            os.rename(source, target)
+        else:
+            # link() refuses an existing destination, unlike POSIX rename().
+            os.link(source, target)
+            try:
+                os.unlink(source)
+            except OSError:
+                os.unlink(target)
+                raise
+
+    def _save_date(self, old, new, data, before):
+        self._check_date_target(old, new)
+        os.makedirs(os.path.dirname(new.path), exist_ok=True)
+        moved, written = [], False
+        try:
+            for source, target in ((old.path, new.path), (old.sidecar_target, new.sidecar_target)):
+                if os.path.normcase(source) != os.path.normcase(target):
+                    self._move_date_file(source, target)
+                    moved.append((source, target))
+            library.write_json(new.sidecar_target, data)
+            written = True
+            self.index.replace(old, new, data)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            recovery = []
+            if written:
+                try:
+                    library.write_json(new.sidecar_target, before)
+                except OSError as e:
+                    recovery.append("restore metadata at %s: %s" % (new.sidecar_target, e))
+            for source, target in reversed(moved):
+                try:
+                    self._move_date_file(target, source)
+                except OSError as e:
+                    recovery.append("restore %s: %s" % (source, e))
+            if recovery:
+                raise RuntimeError("Date change failed: %s; recovery failed: %s"
+                                   % (error, "; ".join(recovery))) from error
+            raise
+
+    @mutates_index
+    def change_date(self, key, value):
+        when = self._capture_date(value)
+        item = self.item(key)
+        if not library.is_local(item.path):
+            raise ValueError("Open this online-only or provider-unknown item before changing its date.")
+        new, _, _ = self._date_target(item, when)
+        self._check_date_target(item, new)
+        if when == item.date and new.path == item.path:
+            return {"key": key, "date": when.isoformat(timespec="seconds"), "undo": self.undo_state(), "changed": False}
+        before = dict(self.index.ensure_sidecar(item))
+        history = before.get("date_history", [])
+        previous = before.get("previous_names", [])
+        if (not isinstance(history, list) or not isinstance(previous, list)
+                or not all(isinstance(name, str) for name in previous)):
+            raise ValueError("The date_history and previous_names metadata must be lists.")
+        data = {**before, "title": before.get("title", item.title), "file": os.path.basename(new.path),
+                "date_taken": when.isoformat(timespec="seconds"), "date_source": "manual",
+                "date_history": history + [{"date_taken": before.get("date_taken", item.date.isoformat(timespec="seconds")),
+                                            "date_source": before.get("date_source", item.date_source),
+                                            "file": item.rel}]}
+        if os.path.basename(new.path) != os.path.basename(item.path):
+            data["previous_names"] = list(dict.fromkeys(previous + [os.path.basename(item.path)]))
+        old = dataclasses.replace(item)
+        self._save_date(item, new, data, before)
+        self._remember(None, time.time(), dates=[{"old": old, "new": new, "sidecar": before, "date": data["date_taken"]}])
+        return {"key": new.key, "date": data["date_taken"], "undo": self.undo_state(), "changed": True}
+
+    def _undo_date(self, record):
+        old, new = record["old"], record["new"]
+        current = self.item(new.key)
+        data = library.read_sidecar(current.sidecar)
+        if (current.path != new.path or current.id != new.id or not data
+                or data.get("date_taken") != record["date"]):
+            raise ValueError("This item's date or identity changed since the correction.")
+        if not library.is_local(current.path):
+            raise ValueError("Open this online-only item before undoing its date correction.")
+        before = dict(data)
+        for field in ("date_taken", "date_source", "file", "date_history", "previous_names"):
+            if field in record["sidecar"]:
+                data[field] = record["sidecar"][field]
+            else:
+                data.pop(field, None)
+        data.setdefault("date_taken", old.date.isoformat(timespec="seconds"))
+        data.setdefault("date_source", old.date_source)
+        data.setdefault("file", os.path.basename(old.path))
+        target = dataclasses.replace(current, key=old.key, path=old.path, rel=old.rel,
+                                     sidecar=old.sidecar_target, sidecar_target=old.sidecar_target)
+        self._save_date(current, target, data, before)
+        return target.key
+
     @mutates_index
     def delete(self, keys, group=None):
         """Moves photos (and their metadata files) to the Recycle Bin. Deletions given the same `group` can be undone together."""
@@ -224,16 +392,16 @@ class App:
 
     # ---- undo ----
 
-    def _remember(self, group, started, photos=(), collections=(), trims=(), memberships=()):
-        """Adds what was just moved to the Recycle Bin to what can be undone, joining the latest one if it has the
-        same group. A trim (see trim()) is {"old": item before, "new": item after, "sidecar": the sidecar data
-        before}."""
-        if not photos and not collections and not trims and not memberships:
+    def _remember(self, group, started, photos=(), collections=(), trims=(), memberships=(), dates=()):
+        """Records deletions, trims and date corrections for Undo, joining the latest matching group.
+        Trims and date corrections retain the old/new items and previous sidecar data."""
+        if not photos and not collections and not trims and not memberships and not dates:
             return
         with self.undo_lock:
             last = self.undo[-1] if self.undo else None
             if last is None or group is None or last["group"] != group:
-                last = {"group": group, "since": started, "photos": [], "collections": [], "trims": [], "memberships": []}
+                last = {"group": group, "since": started, "photos": [], "collections": [], "trims": [],
+                        "memberships": [], "dates": []}
                 self.undo.append(last)
                 del self.undo[:-UNDO_LIMIT]
             last["since"] = min(last["since"], started)
@@ -241,9 +409,12 @@ class App:
             last["collections"] += collections
             last["trims"] += trims
             last["memberships"] += memberships
+            last["dates"] += dates
 
     @staticmethod
     def _undo_label(batch):
+        if batch["dates"]:
+            return "Changed date of “%s”" % os.path.basename(batch["dates"][0]["old"].path)
         if batch["trims"]:
             return "Trimmed “%s”" % os.path.basename(batch["trims"][0]["old"].path)
         parts = []
@@ -256,7 +427,7 @@ class App:
         return "Deleted " + " and ".join(parts)
 
     def undo_state(self):
-        """What Undo would bring back ({label, count: how many deletions and trims can be undone}), or None."""
+        """What Undo would bring back ({label, count: how many changes can be undone}), or None."""
         with self.undo_lock:
             return {"label": self._undo_label(self.undo[-1]), "count": len(self.undo)} if self.undo else None
 
@@ -268,6 +439,15 @@ class App:
             if not self.undo:
                 raise NotFound("nothing to undo")
             batch = self.undo.pop()
+        if batch["dates"]:
+            try:
+                restored = [self._undo_date(record) for record in reversed(batch["dates"])]
+            except (OSError, ValueError, NotFound, RuntimeError):
+                with self.undo_lock:
+                    self.undo.append(batch)
+                raise
+            return {"label": self._undo_label(batch), "errors": [], "undo": self.undo_state(),
+                    "restored": {"photos": restored, "collections": []}}
         asides = []
         try:
             for t in batch["trims"]:

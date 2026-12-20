@@ -21,6 +21,7 @@ export function initActions() {
   on('open-collection', id => switchCollection(id));
   on('rotate', rotateCurrent);
   on('trim', trimCurrent);
+  on('change-date', changeDate);
 }
 
 async function refreshAfterMutation(...refreshes) {
@@ -38,6 +39,89 @@ function refreshDeletedCollections(ids, photos = false) {
   const view = captureView(), openGone = ids.includes(view.cid);
   return refreshAfterMutation(refreshCollections,
     () => openGone || photos ? loadList(openGone ? null : view.cid, view.key, view) : false);
+}
+
+export async function changeDate(detail) {
+  if (busy || current()?.key !== detail.key) return;
+  const view = captureView(), key = detail.key;
+  setBusy(true);
+  let closed = false, saving = false;
+  try {
+    const options = await api(`/api/item/${key}/date`);
+    if (current()?.key !== key) return;
+    const result = await modal({
+      title: 'Change date and time',
+      width: 520,
+      canClose: () => !saving,
+      build: close => {
+        const input = el('input', {type: 'datetime-local', id: 'capture-date', step: '1', value: options.date,
+          autofocus: true});
+        const preview = el('p', {class: 'hint date-path'}, `Destination: ${options.rel}`);
+        const error = el('p', {class: 'trim-error', role: 'alert', hidden: true});
+        const preset = el('button', {type: 'button', disabled: !options.original, onclick: () => {
+          input.value = options.original;
+          updatePreview();
+          input.focus();
+        }}, 'Use original time');
+        const cancel = el('button', {type: 'button', onclick: () => close(null)}, 'Cancel');
+        const save = el('button', {type: 'button', class: 'primary', onclick: submit}, 'Save');
+        let revision = 0;
+        async function updatePreview() {
+          const mine = ++revision;
+          preview.textContent = 'Checking destination...';
+          try {
+            const plan = await api(`/api/item/${key}/date?date=${encodeURIComponent(input.value)}`);
+            if (mine === revision) preview.textContent = `Destination: ${plan.rel}`;
+          } catch (e) {
+            if (mine === revision) preview.textContent = e.message;
+          }
+        }
+        async function submit() {
+          if (saving) return;
+          saving = true;
+          [input, preset, cancel, save].forEach(c => { c.disabled = true; });
+          error.hidden = true;
+          try {
+            if (current()?.key !== key) throw new Error('The current photo changed; reopen the date editor.');
+            if (detail.kind === 'video' && state.mode === 'single') {
+              closed = true;
+              await closeVideoForDelete();
+            }
+            const result = await api(`/api/item/${key}/date`, {method: 'PUT', body: {date_taken: input.value}});
+            if (result.changed) invalidateLibrary();
+            close(result);
+          } catch (e) {
+            error.textContent = e.message;
+            error.hidden = false;
+            [input, cancel, save].forEach(c => { c.disabled = false; });
+            preset.disabled = !options.original;
+            saving = false;
+          }
+        }
+        input.addEventListener('input', updatePreview);
+        input.addEventListener('keydown', e => {
+          if (e.key === 'Enter') { e.preventDefault(); submit(); }
+        });
+        return el('div', {},
+          el('label', {for: 'capture-date'}, 'Capture date and time'), input,
+          el('p', {}, preset, options.original ? ` ${options.original.replace('T', ' ')}`
+            : ' Original time unavailable; open a cloud original first.'),
+          el('p', {class: 'hint'}, 'Times are used exactly as entered, without timezone conversion. '
+            + (options.organized ? 'Year/month folders follow the new date. ' : 'This folder will not be changed. ')
+            + (options.prefixed ? 'The existing timestamp prefix will be updated.' : 'No timestamp prefix will be added.')),
+          preview, error, el('div', {class: 'modal-buttons'}, cancel, save));
+      },
+    });
+    if (!result) return;
+    if (result.changed) offerUndo('Date and time changed', result.undo);
+    else toast('Nothing changed');
+    await refreshAfterMutation(refreshCollections, () => loadList(view.cid, result.key, view));
+  } catch (e) {
+    toast(e.message, {error: true});
+  } finally {
+    setBusy(false);
+    if (closed && state.mode === 'single') showCurrent();
+  }
 }
 
 // ---- rotate ----
@@ -181,7 +265,8 @@ export async function undoDelete() {
     invalidateLibrary();
     const {photos, collections} = res.restored;
     if (photos.length || collections.length) {
-      toast(res.label.replace(/^Deleted /, 'Restored ').replace(/^Trimmed /, 'Undid the trim of '));
+      toast(res.label.replace(/^Deleted /, 'Restored ').replace(/^Trimmed /, 'Undid the trim of ')
+        .replace(/^Changed date of /, 'Restored date of '));
     }
     for (const text of res.errors) toast(`Could not restore ${text}`, {error: true});
     const [, loaded] = await refreshAfterMutation(refreshCollections,

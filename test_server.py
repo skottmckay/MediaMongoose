@@ -657,6 +657,172 @@ class WarmTests(unittest.TestCase):
         self.assertEqual(len(made), len(media.THUMB_SIZES))
 
 
+class DateChangeTests(unittest.TestCase):
+    def setUp(self):
+        self.v = Viewer()
+        self.addCleanup(self.v.close)
+        self.rel = "2020/12/20201210-020944.photo-id.jpg"
+        self.v.jpeg(self.rel, "2020:12:10 12:09:44")
+        self.sidecar = self.v.path("2020/12/20201210-020944.photo-id.json")
+        self.before = {"id": "photo-id", "title": "Beach", "type": "image",
+                       "file": os.path.basename(self.rel), "date_taken": "2020-12-10T02:09:44",
+                       "date_source": "iphoto", "original_date_taken": "2020-12-10T12:09:44",
+                       "iphoto": {"date_taken": "2020-12-10T02:09:44+00:00"}}
+        library.write_json(self.sidecar, self.before)
+        self.v.start()
+        self.key = self.v.key(self.rel)
+
+    def change(self, date, key=None):
+        return self.v.json("PUT", "/api/item/%s/date" % (key or self.key), {"date_taken": date})
+
+    def test_original_preset_and_preview_do_not_convert_time_or_write_metadata(self):
+        status, options = self.v.json("GET", "/api/item/%s/date" % self.key)
+        self.assertEqual(status, 200)
+        self.assertEqual(options["original"], "2020-12-10T12:09:44")
+        self.assertTrue(options["organized"])
+        status, preview = self.v.json("GET", "/api/item/%s/date?date=2021-01-01T03:04:05" % self.key)
+        self.assertEqual(status, 200)
+        self.assertEqual(preview["rel"], os.path.join("2021", "01", "20210101-030405.photo-id.jpg"))
+        self.assertEqual(library.read_sidecar(self.sidecar), self.before)
+        status, changed = self.change(options["original"])
+        self.assertEqual(status, 200, changed)
+        self.assertEqual(changed["date"], "2020-12-10T12:09:44")
+
+    def test_move_preserves_media_identity_collections_and_survives_rescan(self):
+        original_path = self.v.path(self.rel)
+        digest = photo_id.file_digest(original_path)
+        mtime = os.stat(original_path).st_mtime_ns
+        status, collection = self.v.json("POST", "/api/collections", {"name": "Trip", "keys": [self.key]})
+        self.assertEqual(status, 201)
+        status, changed = self.change("2021-01-01T03:04:05")
+        self.assertEqual(status, 200, changed)
+        new_rel = "2021/01/20210101-030405.photo-id.jpg"
+        new_path = self.v.path(new_rel)
+        self.assertEqual(changed["key"], self.v.key(new_rel))
+        self.assertFalse(os.path.exists(original_path))
+        self.assertFalse(os.path.exists(self.sidecar))
+        self.assertEqual(photo_id.file_digest(new_path), digest)
+        self.assertEqual(os.stat(new_path).st_mtime_ns, mtime)
+        status, detail = self.v.json("GET", "/api/item/" + changed["key"])
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["id"], "photo-id")
+        self.assertEqual(detail["meta"]["original_date_taken"], self.before["original_date_taken"])
+        self.assertEqual(detail["meta"]["iphoto"], self.before["iphoto"])
+        self.assertEqual(detail["meta"]["previous_names"], [os.path.basename(self.rel)])
+        self.assertEqual(detail["meta"]["date_history"][0]["date_taken"], self.before["date_taken"])
+        self.assertEqual(self.v.keys(collection["id"]), [changed["key"]])
+        self.v.server.app.index.scan()
+        self.assertEqual(self.v.rows()[0][1], "2021-01-01T03:04:05")
+
+    def test_folder_and_filename_conventions_are_inferred_independently(self):
+        cases = [
+            ("holiday/IMG_9116.jpg", "holiday/IMG_9116.jpg"),
+            ("holiday/20201210-020944.IMG_9116.jpg", "holiday/20210101-030405.IMG_9116.jpg"),
+            ("2020/12/IMG_9116.jpg", "2021/01/IMG_9116.jpg"),
+            ("nested/2020/12/IMG_9116.jpg", "nested/2021/01/IMG_9116.jpg"),
+            ("2020/13/IMG_9116.jpg", "2020/13/IMG_9116.jpg"),
+        ]
+        for old, new in cases:
+            with self.subTest(path=old):
+                self.v.jpeg(old, "2020:12:10 12:09:44")
+                self.v.server.app.index.scan()
+                status, changed = self.change("2021-01-01T03:04:05", self.v.key(old))
+                self.assertEqual(status, 200, changed)
+                self.assertEqual(changed["key"], self.v.key(new))
+                self.assertTrue(os.path.isfile(self.v.path(new)))
+
+    def test_original_preset_falls_back_to_embedded_exif(self):
+        data = dict(self.before)
+        del data["original_date_taken"]
+        library.write_json(self.sidecar, data)
+        status, options = self.v.json("GET", "/api/item/%s/date" % self.key)
+        self.assertEqual(status, 200)
+        self.assertEqual(options["original"], "2020-12-10T12:09:44")
+
+    def test_invalid_dates_and_cloud_originals_leave_files_unchanged(self):
+        for value in ("2020-02-30T12:00:00", "2020-12-10", "2020-12-10T12:00:00Z", None, 123):
+            with self.subTest(value=value):
+                status, error = self.change(value)
+                self.assertEqual(status, 400, error)
+                self.assertEqual(library.read_sidecar(self.sidecar), self.before)
+        with mock.patch.object(library, "is_local", return_value=False):
+            status, error = self.change("2020-12-10T12:09:44")
+        self.assertEqual(status, 400, error)
+        self.assertIn("Open", error["error"])
+        self.assertEqual(library.read_sidecar(self.sidecar), self.before)
+
+    def test_media_and_sidecar_collisions_never_overwrite_destinations(self):
+        target = self.v.path("2021/01/20210101-030405.photo-id.jpg")
+        for collision in (target, os.path.splitext(target)[0] + ".json"):
+            with self.subTest(path=collision):
+                os.makedirs(os.path.dirname(collision), exist_ok=True)
+                with open(collision, "wb") as f:
+                    f.write(b"existing user data")
+                status, error = self.change("2021-01-01T03:04:05")
+                self.assertEqual(status, 400, error)
+                with open(collision, "rb") as f:
+                    self.assertEqual(f.read(), b"existing user data")
+                self.assertTrue(os.path.isfile(self.v.path(self.rel)))
+                self.assertEqual(library.read_sidecar(self.sidecar), self.before)
+                os.remove(collision)
+
+    def test_failed_sidecar_move_or_write_rolls_back_the_pair(self):
+        move = application.App._move_date_file
+        target = self.v.path("2021/01/20210101-030405.photo-id.json")
+
+        def fail_move(source, destination):
+            if source == self.sidecar:
+                raise PermissionError("metadata is in use")
+            move(source, destination)
+
+        for patch in (mock.patch.object(application.App, "_move_date_file", side_effect=fail_move),
+                      mock.patch.object(library, "write_json", side_effect=PermissionError("cannot save metadata"))):
+            with self.subTest(failure=patch):
+                with patch:
+                    status, error = self.change("2021-01-01T03:04:05")
+                self.assertEqual(status, 500, error)
+                self.assertTrue(os.path.isfile(self.v.path(self.rel)))
+                self.assertFalse(os.path.exists(target))
+                self.assertEqual(library.read_sidecar(self.sidecar), self.before)
+                self.assertEqual(self.v.keys(), [self.key])
+                self.assertIsNone(self.v.server.app.undo_state())
+
+    def test_undo_restores_date_and_paths_without_losing_later_metadata_edits(self):
+        status, changed = self.change("2021-01-01T03:04:05")
+        self.assertEqual(status, 200, changed)
+        self.v.json("PUT", "/api/item/%s/meta" % changed["key"], {"set": {"title": "New title"}})
+        status, result = self.v.json("POST", "/api/undo")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["restored"]["photos"], [self.key])
+        data = library.read_sidecar(self.sidecar)
+        self.assertEqual(data, {**self.before, "title": "New title"})
+        self.assertEqual(self.v.rows()[0][1], self.before["date_taken"])
+        self.assertEqual(self.v.restore_calls, [])
+
+    def test_undo_collision_keeps_correction_and_undo_available(self):
+        status, changed = self.change("2021-01-01T03:04:05")
+        self.assertEqual(status, 200, changed)
+        with open(self.v.path(self.rel), "wb") as f:
+            f.write(b"another photo")
+        status, error = self.v.json("POST", "/api/undo")
+        self.assertEqual(status, 400, error)
+        self.assertTrue(os.path.exists(self.v.path("2021/01/20210101-030405.photo-id.jpg")))
+        self.assertIsNotNone(self.v.server.app.undo_state())
+
+    def test_repeated_corrections_undo_in_order(self):
+        status, first = self.change("2021-01-01T03:04:05")
+        self.assertEqual(status, 200, first)
+        status, second = self.change("2022-02-02T04:05:06", first["key"])
+        self.assertEqual(status, 200, second)
+        status, undone = self.v.json("POST", "/api/undo")
+        self.assertEqual(status, 200, undone)
+        self.assertEqual(self.v.keys(), [first["key"]])
+        status, undone = self.v.json("POST", "/api/undo")
+        self.assertEqual(status, 200, undone)
+        self.assertEqual(self.v.keys(), [self.key])
+        self.assertEqual(library.read_sidecar(self.sidecar), self.before)
+
+
 class ChangeTests(unittest.TestCase):
     def setUp(self):
         self.v = v = Viewer()

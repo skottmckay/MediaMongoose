@@ -208,6 +208,13 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_body()
         self.send_json(self.app.update_meta(key, body.get("set", {}), body.get("remove", [])))
 
+    def date_options(self, query, key):
+        self.send_json(self.app.date_options(key, query.get("date")))
+
+    def change_date(self, query, key):
+        body = self.read_body()
+        self.send_json(self.app.change_date(key, body.get("date_taken")))
+
     def delete_items(self, query):
         keys = self.read_body().get("keys", [])
         self.send_json(self.app.delete(keys))
@@ -282,6 +289,8 @@ route("GET", r"/api/index", Handler.listing)
 route("POST", r"/api/rescan", Handler.rescan)
 route("GET", r"/api/item/" + KEY, Handler.detail)
 route("PUT", r"/api/item/" + KEY + "/meta", Handler.update_meta)
+route("GET", r"/api/item/" + KEY + "/date", Handler.date_options)
+route("PUT", r"/api/item/" + KEY + "/date", Handler.change_date)
 route("POST", r"/api/item/" + KEY + "/rotate", Handler.rotate_item)
 route("POST", r"/api/item/" + KEY + "/trim", Handler.trim_item)
 route("GET", r"/api/fields", Handler.fields)

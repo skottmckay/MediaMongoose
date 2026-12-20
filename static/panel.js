@@ -77,7 +77,8 @@ function summary(d) {
   if (m.description) out.push(el('p', {class: 'p-desc'}, String(m.description)));
 
   out.push(row('Taken', fmtFull(d.date),
-    d.inferred ? el('div', {class: 'note'}, `Approximate: worked out from the ${DATE_SOURCES[d.date_source] || d.date_source}.`) : null));
+    d.inferred ? el('div', {class: 'note'}, `Approximate: worked out from the ${DATE_SOURCES[d.date_source] || d.date_source}.`) : null,
+    el('div', {}, el('button', {onclick: () => emit('change-date', d)}, 'Change date and time'))));
 
   const loc = d.location;
   const place = (typeof m.place === 'string' && m.place.trim()) || d.place;
@@ -282,6 +283,7 @@ function editor(d, key, mine) {
     el('div', {class: 'add-field'}, picker, el('button', {onclick: addField}, 'Add'), datalist),
     el('div', {class: 'editor-actions'},
       saveButton = el('button', {class: 'primary', onclick: save}, 'Save'),
+      el('button', {onclick: () => emit('change-date', d)}, 'Change date and time'),
       el('button', {onclick: () => { allMeta = false; render(); }}, 'Cancel')),
     el('p', {class: 'hint'}, 'Ctrl/Command+Enter saves. Unsaved edits are dropped when you move to another photo.'));
   root.addEventListener('keydown', e => {

@@ -265,6 +265,17 @@ Panoramic photos (at least twice as wide as tall, or twice as tall as wide) show
 with space around them rather than an enlarged, cropped centre. Normal photos and video thumbnails still fill the tile.
 
 `date_taken` and the identity fields (`id`, `file`, `type`, `date_source`, `converted_from`, `trimmed_from`, `panorama_from`) are read-only.
+Use **Change date and time** beside Taken (or in the metadata editor) to correct the full capture date/time.
+**Use original time** presets the saved `original_date_taken`, falling back to embedded capture metadata when
+the original is local. Values are local wall-clock times and are not converted between UTC or the browser's timezone.
+The dialog previews the destination. A path ending in `YYYY\MM` within its indexed root is treated as organized:
+the media and sidecar move together to the corrected year/month, retaining any preceding folders.
+Other folders are never relocated. An existing leading date/time prefix is updated; no prefix is added to an
+unprefixed filename. IDs, collections, embedded metadata and media modified times are preserved.
+Corrections set `date_source` to `manual` and append the previous date/source/path to read-only `date_history`;
+renames also retain the old basename in `previous_names`. Undo restores the date and paths without discarding
+later edits to other metadata. Destination collisions are rejected, never overwritten. Open cloud-only originals
+before correcting them; the correction itself does not download media. Restarting loses in-memory Undo history.
 
 Details prefers the saved `place`, falling back to an offline city/state/country lookup of the coordinates, then
 coordinates if no name is available. The name links to the map when coordinates exist; coordinates remain in the
