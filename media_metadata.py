@@ -66,23 +66,64 @@ def parse_exif_datetime(value):
 
 
 def parse_utc_offset(value):
-    m = UTC_OFFSET.fullmatch(value)
-    if not m:
+    m = UTC_OFFSET.fullmatch(value) if isinstance(value, str) else None
+    if not m or int(m[2]) > 14 or int(m[3]) > 59 or (int(m[2]) == 14 and int(m[3])):
         raise ValueError("bad utc_offset %r (expected e.g. -07:00)" % value)
     delta = dt.timedelta(hours=int(m[2]), minutes=int(m[3]))
     return -delta if m[1] == "-" else delta
 
 
+def parse_capture_datetime(value):
+    """ISO capture time, retaining its offset when present; unknown timezone stays naive."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = dt.datetime.fromisoformat(value)
+        offset = when.utcoffset()
+        if offset is not None and (abs(offset) > dt.timedelta(hours=14)
+                                   or offset.total_seconds() % 60):
+            return None
+        return when
+    except ValueError:
+        return None
+
+
+def capture_clock(when):
+    """Capture-local clock used for browsing, grouping and path names, not an absolute instant."""
+    return when.replace(tzinfo=None)
+
+
+def match_capture_offset(local, instant, tolerance=2):
+    """An independently matched local/UTC pair can recover a missing capture offset."""
+    if instant is None or instant.tzinfo is None:
+        return None
+    utc = instant.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    seconds = (capture_clock(local) - utc).total_seconds()
+    rounded = round(seconds / 900) * 900
+    if abs(seconds - rounded) > tolerance or not -12 * 3600 <= rounded <= 14 * 3600:
+        return None
+    return dt.timezone(dt.timedelta(seconds=rounded))
+
+
+def exif_capture(exif):
+    detail = exif.get_ifd(0x8769)
+    when = parse_exif_datetime(detail.get(0x9003))
+    if when is not None and detail.get(0x9011) not in (None, ""):
+        offset = parse_utc_offset(detail[0x9011].strip("\x00 "))
+        when = when.replace(tzinfo=dt.timezone(offset))
+    return when
+
+
 def _container_time(raw):
     # ffprobe joins duplicate header/metadata creation_time values with ';'; the header is first.
     try:
-        return dt.datetime.fromisoformat(raw.split(";")[0]).replace(tzinfo=None)
+        return parse_capture_datetime(raw.split(";")[0])
     except (TypeError, ValueError):
         return None
 
 
 def resolve_video_time(tags, utc_offset=None):
-    """Container tags -> (local wall-clock datetime, date_source, flag) or None.
+    """Container tags -> (capture time retaining known offsets, date_source, flag) or None.
 
     AVI creation_time is naive local time. iPhone MOVs carry a local time with offset in
     com.apple.quicktime.creationdate. Other containers can mark local camera times as UTC,
@@ -91,12 +132,17 @@ def resolve_video_time(tags, utc_offset=None):
     raw = tags.get("creation_time")
     created = _container_time(raw) if raw else None
     if utc_offset is not None and created:
-        return created + utc_offset, "video_utc", None
-    apple = APPLE_LOCAL.match(tags.get("com.apple.quicktime.creationdate") or "")
+        utc = created if created.tzinfo else created.replace(tzinfo=dt.timezone.utc)
+        return utc.astimezone(dt.timezone(utc_offset)), "video_utc", None
+    apple = parse_capture_datetime(tags.get("com.apple.quicktime.creationdate"))
     if apple:
-        return dt.datetime.fromisoformat(apple.group(1)), "video", None
+        return apple, "video", None
     if created:
-        return created, "video", ("utc_marker_treated_as_local" if raw.endswith("Z") else None)
+        # Some legacy camera containers label local clocks as UTC. Keep that compatibility
+        # behavior, but flag it; cleanup must not treat it as a confirmed instant.
+        ambiguous = created.utcoffset() == dt.timedelta(0) if created.tzinfo else False
+        return (capture_clock(created) if ambiguous else created), "video", (
+            "utc_marker_treated_as_local" if ambiguous else None)
     return None
 
 

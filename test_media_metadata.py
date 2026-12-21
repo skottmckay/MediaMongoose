@@ -68,14 +68,14 @@ class DateTests(unittest.TestCase):
     def test_utc_override_crosses_back_over_midnight(self):
         tags = {"creation_time": "2009-08-09T03:17:58.000000Z"}
         when, source, flag = metadata.resolve_video_time(tags, metadata.parse_utc_offset("-07:00"))
-        self.assertEqual(when, dt.datetime(2009, 8, 8, 20, 17, 58))
+        self.assertEqual(when.isoformat(), "2009-08-08T20:17:58-07:00")
         self.assertEqual((source, flag), ("video_utc", None))
 
     def test_apple_local_time_wins_over_utc(self):
         tags = {"creation_time": "2011-11-11T02:13:50.000000Z",
                 "com.apple.quicktime.creationdate": "2011-11-11T12:13:50+1000"}
         when, _, flag = metadata.resolve_video_time(tags)
-        self.assertEqual(when, dt.datetime(2011, 11, 11, 12, 13, 50))
+        self.assertEqual(when.isoformat(), "2011-11-11T12:13:50+10:00")
         self.assertIsNone(flag)
 
     def test_utc_marker_without_override_is_local_and_flagged(self):
@@ -86,6 +86,15 @@ class DateTests(unittest.TestCase):
     def test_naive_avi_time(self):
         when, _, flag = metadata.resolve_video_time({"creation_time": "2003-02-23 17:46:05"})
         self.assertEqual((when, flag), (dt.datetime(2003, 2, 23, 17, 46, 5), None))
+
+    def test_capture_offset_validation_rejects_impossible_offsets(self):
+        for value in ("+15:00", "+14:30", "+09:60", None):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    metadata.parse_utc_offset(value)
+        self.assertIsNone(metadata.parse_capture_datetime("2017-01-15T09:28:36+15:00"))
+        self.assertEqual(metadata.parse_capture_datetime("2017-01-15T09:28:36+09:00").isoformat(),
+                         "2017-01-15T09:28:36+09:00")
 
 
 class LocationTests(unittest.TestCase):

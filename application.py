@@ -27,7 +27,7 @@ from repo_modules import photo_id, video_convert
 
 PREDEFINED_FIELDS = ("title", "description", "tags", "people", "location", "place", "event", "comments", "notes",
                      "source")
-USER_LOCKED = (*library.READONLY_FIELDS, "rotation", "date_history")
+USER_LOCKED = (*library.READONLY_FIELDS, "rotation", "date_history", "date_timezone_source")
 UNDO_LIMIT = 50
 
 
@@ -182,9 +182,10 @@ class App:
 
     @staticmethod
     def _capture_date(value):
-        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?", value):
-            raise ValueError("Enter a full local date and time: YYYY-MM-DDTHH:MM:SS (without a timezone).")
-        when = dt.datetime.fromisoformat(value)
+        if not isinstance(value, str) or not re.fullmatch(
+                r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d)?", value):
+            raise ValueError("Enter a full capture date and time: YYYY-MM-DDTHH:MM:SS, optionally with +/-HH:MM.")
+        when = library.fo.parse_capture_datetime(value)
         if not library.valid_date(when):
             raise ValueError("The capture year must be between %d and %d."
                              % (library.fo.MIN_YEAR, dt.date.today().year + 1))
@@ -234,12 +235,24 @@ class App:
         if value is None:
             data = library.read_sidecar(item.sidecar) if item.sidecar and library.can_read_sidecar(item.sidecar) else {}
             original = library.sidecar_date({"date_taken": (data or {}).get("original_date_taken")})
-            if original is None and library.is_local(item.path):
+            embedded = None
+            if (original is None or original.tzinfo is None) and library.is_local(item.path):
                 if item.kind == "image":
-                    original = library.probe_image(item.path)["taken"]
+                    embedded = library.probe_image(item.path)["taken"]
                 else:
                     found = library.fo.resolve_video_time(library.probe_video(item.path, self.index.ffprobe)["tags"])
-                    original = found[0] if found else None
+                    embedded = found[0] if found else None
+                if original is None:
+                    original = embedded
+                elif (embedded and embedded.tzinfo and
+                      library.fo.capture_clock(embedded) == library.fo.capture_clock(original)):
+                    original = original.replace(tzinfo=embedded.tzinfo)
+            if original and original.tzinfo is None:
+                apple = (data or {}).get("iphoto")
+                instant = library.fo.parse_capture_datetime(apple.get("date_taken")) if isinstance(apple, dict) else None
+                offset = library.fo.match_capture_offset(original, instant)
+                if offset:
+                    original = original.replace(tzinfo=offset)
             result["original"] = original.isoformat(timespec="seconds") if library.valid_date(original) else None
         return result
 
@@ -273,14 +286,14 @@ class App:
                 if os.path.normcase(source) != os.path.normcase(target):
                     self._move_date_file(source, target)
                     moved.append((source, target))
-            library.write_json(new.sidecar_target, data)
+            self._write_date_meta(new.sidecar_target, data)
             written = True
             self.index.replace(old, new, data)
         except (OSError, ValueError, KeyError, TypeError) as error:
             recovery = []
             if written:
                 try:
-                    library.write_json(new.sidecar_target, before)
+                    self._write_date_meta(new.sidecar_target, before)
                 except OSError as e:
                     recovery.append("restore metadata at %s: %s" % (new.sidecar_target, e))
             for source, target in reversed(moved):
@@ -293,15 +306,28 @@ class App:
                                    % (error, "; ".join(recovery))) from error
             raise
 
+    @staticmethod
+    def _write_date_meta(path, data):
+        for attempt in range(3):
+            try:
+                library.write_json(path, data)
+                return
+            except PermissionError as error:
+                if attempt == 2:
+                    raise
+                print("Permission error writing date metadata %s; retry %d/2: %s"
+                      % (path, attempt + 1, error), file=sys.stderr, flush=True)
+                time.sleep(attempt + 1)
+
     @mutates_index
-    def change_date(self, key, value):
+    def change_date(self, key, value, *, source="manual", timezone_source=None, record_undo=True):
         when = self._capture_date(value)
         item = self.item(key)
         if not library.is_local(item.path):
             raise ValueError("Open this online-only or provider-unknown item before changing its date.")
         new, _, _ = self._date_target(item, when)
         self._check_date_target(item, new)
-        if when == item.date and new.path == item.path:
+        if when.isoformat(timespec="seconds") == item.date.isoformat(timespec="seconds") and new.path == item.path:
             return {"key": key, "date": when.isoformat(timespec="seconds"), "undo": self.undo_state(), "changed": False}
         before = dict(self.index.ensure_sidecar(item))
         history = before.get("date_history", [])
@@ -310,15 +336,21 @@ class App:
                 or not all(isinstance(name, str) for name in previous)):
             raise ValueError("The date_history and previous_names metadata must be lists.")
         data = {**before, "title": before.get("title", item.title), "file": os.path.basename(new.path),
-                "date_taken": when.isoformat(timespec="seconds"), "date_source": "manual",
+                "date_taken": when.isoformat(timespec="seconds"), "date_source": source,
                 "date_history": history + [{"date_taken": before.get("date_taken", item.date.isoformat(timespec="seconds")),
                                             "date_source": before.get("date_source", item.date_source),
-                                            "file": item.rel}]}
+                                            "file": item.rel,
+                                            "date_timezone_source": before.get("date_timezone_source")}]}
+        if when.tzinfo:
+            data["date_timezone_source"] = timezone_source or "manual"
+        else:
+            data.pop("date_timezone_source", None)
         if os.path.basename(new.path) != os.path.basename(item.path):
             data["previous_names"] = list(dict.fromkeys(previous + [os.path.basename(item.path)]))
         old = dataclasses.replace(item)
         self._save_date(item, new, data, before)
-        self._remember(None, time.time(), dates=[{"old": old, "new": new, "sidecar": before, "date": data["date_taken"]}])
+        if record_undo:
+            self._remember(None, time.time(), dates=[{"old": old, "new": new, "sidecar": before, "date": data["date_taken"]}])
         return {"key": new.key, "date": data["date_taken"], "undo": self.undo_state(), "changed": True}
 
     def _undo_date(self, record):
@@ -331,7 +363,7 @@ class App:
         if not library.is_local(current.path):
             raise ValueError("Open this online-only item before undoing its date correction.")
         before = dict(data)
-        for field in ("date_taken", "date_source", "file", "date_history", "previous_names"):
+        for field in ("date_taken", "date_source", "file", "date_history", "previous_names", "date_timezone_source"):
             if field in record["sidecar"]:
                 data[field] = record["sidecar"][field]
             else:
@@ -740,6 +772,7 @@ class App:
                 path = os.path.join(os.path.dirname(first.path), name)
                 sidecar = os.path.splitext(path)[0] + ".json"
                 data = panorama.metadata(snapshots, originals, digest, name)
+                panorama.verify_capture(output, data)
                 prepared_sidecar = os.path.join(work, "panorama.json")
                 library.write_json(prepared_sidecar, data)
                 rel = os.path.join(os.path.dirname(first.rel), name)

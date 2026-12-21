@@ -51,7 +51,7 @@ OFFLINE_ATTRS = OFFLINE | RECALL_ON_DATA_ACCESS
 MAC_DATALESS = getattr(stat, "SF_DATALESS", 0x40000000)
 READONLY_FIELDS = ("id", "file", "type", "date_taken", "date_source", "converted_from", "trimmed_from", "panorama_from")
 INFERRED_SOURCES = {"flickr", "inferred", "filename_date", "folder", "mtime"}
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 
 IOS_NAME = re.compile(r"^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)(?:\d{3})?_iOS", re.I)
 NAME_DATETIME = re.compile(r"(?<!\d)((?:19|20)\d\d)[-_.]?(\d\d)[-_.]?(\d\d)[-_ T.]"
@@ -89,7 +89,7 @@ class Item:
 
     @property
     def sort_key(self):
-        return self.date, self.root.lower(), self.rel.lower()
+        return fo.capture_clock(self.date), self.root.lower(), self.rel.lower()
 
     @property
     def version(self):
@@ -187,13 +187,13 @@ def valid_date(when):
 
 
 def date_from_name(name):
-    """(datetime, source) from a file name, or None. iOS names are UTC; the others are local."""
+    """(datetime, source) from a file name, or None. iOS names retain UTC; capture zone is unknown."""
     stem = os.path.splitext(name)[0]
     m = IOS_NAME.match(stem)
     if m:
         try:
             utc = dt.datetime(*map(int, m.groups()), tzinfo=dt.timezone.utc)
-            return utc.astimezone().replace(tzinfo=None), "filename_utc"
+            return utc, "filename_utc"
         except (ValueError, OverflowError, OSError):
             return None
     for pattern, source in ((NAME_DATETIME, "filename"), (NAME_DATE, "filename_date")):
@@ -238,7 +238,7 @@ def probe_image(path):
     try:
         with fo.image_warnings(path, "reading image metadata"), Image.open(path) as im:
             exif = im.getexif()
-            return {"taken": fo.parse_exif_datetime(exif.get_ifd(0x8769).get(0x9003)),
+            return {"taken": fo.exif_capture(exif),
                     "location": fo.exif_location(exif.get_ifd(0x8825)),
                     "description": clean_text(exif.get(0x010E))}
     except Exception as e:  # a damaged file must not stop the scan; it simply has no EXIF
@@ -254,8 +254,7 @@ def probe_video(path, ffprobe):
 
 
 def apple_time(tags):
-    m = fo.APPLE_LOCAL.match(tags.get("com.apple.quicktime.creationdate") or "")
-    return dt.datetime.fromisoformat(m.group(1)) if m else None
+    return fo.parse_capture_datetime(tags.get("com.apple.quicktime.creationdate"))
 
 
 def derive_date(path, rel, kind, mtime_ns, local, ffprobe):
@@ -284,14 +283,11 @@ def derive_date(path, rel, kind, mtime_ns, local, ffprobe):
     when = date_from_folders(rel)
     if when:
         return when, "folder"
-    return dt.datetime.fromtimestamp(mtime_ns / 1e9), "mtime"
+    return dt.datetime.fromtimestamp(mtime_ns / 1e9, tz=dt.timezone.utc), "mtime"
 
 
 def sidecar_date(data):
-    try:
-        when = dt.datetime.fromisoformat(data["date_taken"]).replace(tzinfo=None)
-    except (KeyError, TypeError, ValueError):
-        return None
+    when = fo.parse_capture_datetime(data.get("date_taken"))
     return when if valid_date(when) else None
 
 
@@ -497,7 +493,7 @@ class Index:
     def first_taken(self, ids):
         """When the earliest-taken of the photos with these ids was taken, or None if none of them has a file."""
         dates = [same[0].date for same in map(self.by_id.get, ids) if same]
-        return min(dates) if dates else None
+        return min(dates, key=fo.capture_clock) if dates else None
 
     # ---- changes ----
 

@@ -26,7 +26,8 @@ def selection(items):
         raise PanoramaError("Select at least two distinct photos for a panorama.")
     if any(i.kind != "image" for i in items):
         raise PanoramaError("A panorama can contain only photos, not videos.")
-    if any((b.date - a.date).total_seconds() > MAX_GAP for a, b in zip(items, items[1:])):
+    if any((b.date.replace(tzinfo=None) - a.date.replace(tzinfo=None)).total_seconds() > MAX_GAP
+           for a, b in zip(items, items[1:])):
         raise PanoramaError("Selected photos must be no more than %s seconds apart, between consecutive photos." % MAX_GAP)
     return items
 
@@ -126,6 +127,10 @@ def stitch(items, work):
         taken = items[0].date.strftime("%Y:%m:%d %H:%M:%S")
         exif[0x0132] = taken
         exif[0x8769] = {0x9003: taken}
+        if items[0].date.utcoffset() is not None:
+            offset = items[0].date.strftime("%z")
+            offset = offset[:3] + ":" + offset[3:]
+            exif[0x8769].update({0x9010: offset, 0x9011: offset})
         options = {"icc_profile": image.info["icc_profile"]} if image.info.get("icc_profile") else {}
         image.convert("RGB").save(output, "JPEG", quality=95, subsampling=0, exif=exif, **options)
     return output
@@ -134,7 +139,8 @@ def stitch(items, work):
 def metadata(items, originals, digest, name):
     data = {}
     text_values = {"title": [], "description": []}
-    excluded = {*library.READONLY_FIELDS, "rotation", "source", "previous_names"}
+    excluded = {*library.READONLY_FIELDS, "rotation", "source", "previous_names", "original_date_taken",
+                "date_history", "date_timezone_source", "iphoto", "iphoto_assets", "iphoto_asset_uuids", "icloud"}
     for original in originals:
         for field, value in original.items():
             if field in excluded or value in (None, "", []):
@@ -152,8 +158,22 @@ def metadata(items, originals, digest, name):
                 date_taken=items[0].date.isoformat(timespec="seconds"), date_source=items[0].date_source,
                 panorama_from=[{"root": item.root, "file": item.rel, "metadata": original}
                                for item, original in zip(items, originals)])
+    if items[0].date.utcoffset() is not None:
+        data["date_timezone_source"] = originals[0].get("date_timezone_source") or items[0].date_source
     data.setdefault("title", "Panorama")
     return data
+
+
+def verify_capture(path, data):
+    expected = media_metadata.parse_capture_datetime(data.get("date_taken"))
+    with media_metadata.image_warnings(path, "verifying panorama capture metadata"), Image.open(path) as image:
+        exif = image.getexif()
+        actual = media_metadata.exif_capture(exif)
+        if (expected is None or actual is None
+                or actual.isoformat(timespec="seconds") != expected.isoformat(timespec="seconds")
+                or exif.get(0x0132) != expected.strftime("%Y:%m:%d %H:%M:%S")):
+            raise PanoramaError("The panorama's JPEG capture date or timezone does not match its metadata; "
+                                "no panorama was saved.")
 
 
 def publish(source, destination, created):

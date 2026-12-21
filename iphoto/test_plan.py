@@ -51,12 +51,14 @@ class CopyMediaTests(unittest.TestCase):
             self.assertEqual(os.listdir(folder), [])
 
 
-def write_jpeg(path, taken=None, colour=(1, 2, 3), description=None):
+def write_jpeg(path, taken=None, colour=(1, 2, 3), description=None, offset=None):
     """A tiny JPEG; different colours give different content (and so a different digest)."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     exif = Image.Exif()
     if taken:
         exif.get_ifd(0x8769)[0x9003] = taken
+        if offset is not None:
+            exif.get_ifd(0x8769)[0x9011] = offset
         exif[0x8769] = exif.get_ifd(0x8769)
     if description:
         exif[0x010E] = description
@@ -110,6 +112,19 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(len(item.sources), 2)
         self.assertIn("duplicate_sources", item.flags)
         self.assertTrue(item.dest_media.endswith(".IMG_1.jpg"))  # named after the first source
+
+    def test_capture_offset_survives_import_and_names_use_local_clock(self):
+        self.photo("image.jpg", taken="2017:01:15 09:28:36", offset="+09:00")
+        item, = self.build().items
+        self.assertEqual(item.sidecar["date_taken"], "2017-01-15T09:28:36+09:00")
+        self.assertIn("20170115-092836", os.path.basename(item.dest_media))
+
+    def test_video_tag_copy_preserves_nonzero_offset_without_double_utc_suffix(self):
+        found = {"tags": {"creation_time": "2017-01-15T09:28:36+09:00"}}
+        args = video_convert.keep_tags(found)
+        self.assertIn("creation_time=2017-01-15T00:28:36Z", args)
+        self.assertIn("com.apple.quicktime.creationdate=2017-01-15T09:28:36+09:00", args)
+        self.assertIn("+faststart+use_metadata_tags", args)
 
     def test_different_files_with_the_same_name_and_time_do_not_collide(self):
         self.photo("2010/a/IMG_1.JPG", taken="2010:03:04 05:06:07", colour=(1, 1, 1))

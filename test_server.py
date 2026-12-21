@@ -678,7 +678,7 @@ class DateChangeTests(unittest.TestCase):
     def test_original_preset_and_preview_do_not_convert_time_or_write_metadata(self):
         status, options = self.v.json("GET", "/api/item/%s/date" % self.key)
         self.assertEqual(status, 200)
-        self.assertEqual(options["original"], "2020-12-10T12:09:44")
+        self.assertEqual(options["original"], "2020-12-10T12:09:44+10:00")
         self.assertTrue(options["organized"])
         status, preview = self.v.json("GET", "/api/item/%s/date?date=2021-01-01T03:04:05" % self.key)
         self.assertEqual(status, 200)
@@ -686,7 +686,7 @@ class DateChangeTests(unittest.TestCase):
         self.assertEqual(library.read_sidecar(self.sidecar), self.before)
         status, changed = self.change(options["original"])
         self.assertEqual(status, 200, changed)
-        self.assertEqual(changed["date"], "2020-12-10T12:09:44")
+        self.assertEqual(changed["date"], "2020-12-10T12:09:44+10:00")
 
     def test_move_preserves_media_identity_collections_and_survives_rescan(self):
         original_path = self.v.path(self.rel)
@@ -737,10 +737,10 @@ class DateChangeTests(unittest.TestCase):
         library.write_json(self.sidecar, data)
         status, options = self.v.json("GET", "/api/item/%s/date" % self.key)
         self.assertEqual(status, 200)
-        self.assertEqual(options["original"], "2020-12-10T12:09:44")
+        self.assertEqual(options["original"], "2020-12-10T12:09:44+10:00")
 
     def test_invalid_dates_and_cloud_originals_leave_files_unchanged(self):
-        for value in ("2020-02-30T12:00:00", "2020-12-10", "2020-12-10T12:00:00Z", None, 123):
+        for value in ("2020-02-30T12:00:00", "2020-12-10", "2020-12-10T12:00:00+15:00", None, 123):
             with self.subTest(value=value):
                 status, error = self.change(value)
                 self.assertEqual(status, 400, error)
@@ -821,6 +821,32 @@ class DateChangeTests(unittest.TestCase):
         self.assertEqual(status, 200, undone)
         self.assertEqual(self.v.keys(), [self.key])
         self.assertEqual(library.read_sidecar(self.sidecar), self.before)
+
+    def test_editor_preserves_explicit_offset_and_unknown_zone_and_undo(self):
+        status, changed = self.change("2020-12-10T12:09:44+10:00")
+        self.assertEqual(status, 200, changed)
+        status, detail = self.v.json("GET", "/api/item/" + changed["key"])
+        self.assertEqual(detail["date"], "2020-12-10T12:09:44+10:00")
+        self.assertEqual(detail["meta"]["date_timezone_source"], "manual")
+        status, options = self.v.json("GET", "/api/item/%s/date" % changed["key"])
+        self.assertEqual(options["date"], "2020-12-10T12:09:44+10:00")
+        self.v.server.app.index.scan()
+        self.assertEqual(self.v.rows()[0][1], "2020-12-10T12:09:44+10:00")
+        status, unknown = self.change("2020-12-10T12:09:44", changed["key"])
+        self.assertEqual(status, 200, unknown)
+        self.assertEqual(unknown["date"], "2020-12-10T12:09:44")
+        status, undone = self.v.json("POST", "/api/undo")
+        self.assertEqual(status, 200, undone)
+        status, detail = self.v.json("GET", "/api/item/" + changed["key"])
+        self.assertEqual(detail["date"], "2020-12-10T12:09:44+10:00")
+        self.assertEqual(detail["meta"]["date_timezone_source"], "manual")
+
+    def test_original_preset_retains_a_matching_embedded_offset(self):
+        path = self.v.path(self.rel)
+        write_jpeg(path, "2020:12:10 12:09:44", offset="+10:00")
+        status, options = self.v.json("GET", "/api/item/%s/date" % self.key)
+        self.assertEqual(status, 200, options)
+        self.assertEqual(options["original"], "2020-12-10T12:09:44+10:00")
 
 
 class ChangeTests(unittest.TestCase):
@@ -1644,9 +1670,10 @@ class RotateTests(unittest.TestCase):
         self.rotate("plain.jpg")
 
         after = self.row("plain.jpg")
-        self.assertEqual((before[1], before[4] & 1), ("2011-03-04T05:06:07", 0))
+        expected = dt.datetime(2011, 3, 4, 5, 6, 7).astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+        self.assertEqual((before[1], before[4] & 1), (expected, 0))
         self.assertEqual((after[1], after[4] & 1), (before[1], 1))  # frozen in a sidecar before the file changed
-        self.assertEqual(self.sidecar("plain")["date_taken"], "2011-03-04T05:06:07")
+        self.assertEqual(self.sidecar("plain")["date_taken"], expected)
 
     def test_a_heic_is_rotated_in_its_sidecar_and_four_turns_make_it_the_same_again(self):
         with open(self.v.path("h.heic"), "rb") as f:
@@ -1978,6 +2005,85 @@ class PanoramaTests(unittest.TestCase):
     def test_long_total_span_is_allowed_and_sixty_second_boundary_is_inclusive(self):
         status, result = self.create(self.keys[:7])
         self.assertEqual(status, 201, result)  # total 213 seconds, largest adjacent gap exactly 60
+
+    def test_panorama_uses_manual_capture_time_and_keeps_input_dates_only_in_provenance(self):
+        originals = []
+        for name, original, seconds in zip(self.names, self.original_meta, (0, 11)):
+            chosen = dt.datetime(2017, 1, 15, 9, 28, 36,
+                                 tzinfo=dt.timezone(dt.timedelta(hours=9))) + dt.timedelta(seconds=seconds)
+            data = {**original, "date_taken": chosen.isoformat(), "date_source": "manual",
+                    "date_timezone_source": "manual",
+                    "original_date_taken": "2003-04-23T11:29:31",
+                    "date_history": [{"date_taken": original["date_taken"]}],
+                    "iphoto": {"date_taken": "2003-04-23T01:29:31+00:00"},
+                    "iphoto_assets": [{"date_taken": "2003-04-23T01:29:31+00:00"}],
+                    "iphoto_asset_uuids": ["input-uuid"],
+                    "icloud": {"date_taken": "2003-04-23T01:29:31+00:00"}}
+            library.write_json(os.path.splitext(self.v.path(name))[0] + ".json", data)
+            originals.append(data)
+        self.v.server.app.index.scan()
+        before = {path: photo_id.file_digest(path) for name in self.names[:2]
+                  for path in (self.v.path(name), os.path.splitext(self.v.path(name))[0] + ".json")}
+        status, result = self.create(list(reversed(self.keys[:2])))
+        self.assertEqual(status, 201, result)
+        new = self.v.server.app.item(result["key"])
+        data = library.read_sidecar(new.sidecar)
+        self.assertEqual(new.date.isoformat(), "2017-01-15T09:28:36+09:00")
+        self.assertTrue(os.path.basename(new.path).startswith("20170115-092836."))
+        self.assertEqual(data["date_source"], "manual")
+        self.assertEqual(data["date_timezone_source"], "manual")
+        self.assertEqual([p["metadata"] for p in data["panorama_from"]], originals)
+        for field in ("original_date_taken", "date_history", "iphoto", "iphoto_assets", "iphoto_asset_uuids", "icloud"):
+            self.assertNotIn(field, data)
+        with Image.open(new.path) as image:
+            exif = image.getexif()
+            self.assertEqual(exif[0x0132], "2017:01:15 09:28:36")
+            self.assertEqual(exif.get_ifd(0x8769)[0x9010], "+09:00")
+            self.assertEqual(exif.get_ifd(0x8769)[0x9011], "+09:00")
+            self.assertEqual(library.fo.exif_capture(exif).isoformat(), data["date_taken"])
+        for path, digest in before.items():
+            self.assertEqual(photo_id.file_digest(path), digest)
+        self.v.server.app.index.scan()
+        self.assertEqual(self.v.server.app.item(new.key).date.isoformat(), data["date_taken"])
+
+    def test_panorama_unknown_offset_does_not_inherit_a_later_inputs_timezone(self):
+        second = {**self.original_meta[1], "date_timezone_source": "embedded",
+                  "original_date_taken": "2003-04-23T11:29:42+09:00"}
+        library.write_json(os.path.splitext(self.v.path(self.names[1]))[0] + ".json", second)
+        self.v.server.app.index.scan()
+        status, result = self.create(self.keys[:2])
+        self.assertEqual(status, 201, result)
+        new = self.v.server.app.item(result["key"])
+        data = library.read_sidecar(new.sidecar)
+        self.assertEqual(data["date_taken"], "2003-04-23T11:29:31")
+        self.assertNotIn("date_timezone_source", data)
+        self.assertNotIn("original_date_taken", data)
+        with Image.open(new.path) as image:
+            detail = image.getexif().get_ifd(0x8769)
+            self.assertNotIn(0x9010, detail)
+            self.assertNotIn(0x9011, detail)
+        self.assertEqual(data["panorama_from"][1]["metadata"], second)
+
+    def test_mismatched_panorama_date_or_offset_prevents_any_publication(self):
+        real_stitch = panorama.stitch
+        folder = os.path.dirname(self.v.path(self.names[0]))
+        before = sorted(os.listdir(folder))
+        keys = self.v.keys()
+
+        for clock, offset in (("2003:04:23 11:29:32", None), ("2003:04:23 11:29:31", "+09:00")):
+            with self.subTest(clock=clock, offset=offset):
+                def mismatched(items, work):
+                    output = real_stitch(items, work)
+                    write_jpeg(output, clock, offset=offset)
+                    return output
+
+                with mock.patch.object(panorama, "stitch", side_effect=mismatched):
+                    status, result = self.create(self.keys[:2])
+                self.assertEqual(status, 400, result)
+                self.assertIn("does not match", result["error"])
+                self.assertEqual(sorted(os.listdir(folder)), before)
+                self.assertEqual(self.v.keys(), keys)
+                self.assertTrue(all(not os.path.exists(path) for path in self.workdirs))
 
     def test_unusable_scratch_location_is_reported_without_publishing(self):
         with open(self.v.cfg.temp_dir, "w") as f:

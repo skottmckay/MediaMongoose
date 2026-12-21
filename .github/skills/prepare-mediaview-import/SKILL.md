@@ -90,11 +90,17 @@ Use the existing date helpers, not filesystem copy time or upload time:
   helpers, including `resolve_video_time` and `dest_names`.
 - [library.py](../../../library.py): `derive_date`, `date_from_name`.
 - [repo_modules.py](../../../repo_modules.py) bridges the root metadata module and `iphoto` helpers.
-- `YYYYMMDD_HHMMSSmmm_iOS` filenames are UTC; the viewer converts them to local time.
-- Apple `com.apple.quicktime.creationdate` supplies local wall-clock time. Older camera
+- `date_taken` preserves a known capture offset; timezone-free means an unknown local clock.
+  Display, grouping and organized filenames use that clock, never the current machine's timezone.
+- `YYYYMMDD_HHMMSSmmm_iOS` filenames are UTC; the viewer retains UTC until a capture timezone is established.
+- EXIF `OffsetTimeOriginal` and Apple `com.apple.quicktime.creationdate` preserve capture offsets. Older camera
   `creation_time` values can be local despite a `Z` marker. The repository deliberately treats
   those as wall-clock unless a confirmed override says otherwise. Do not apply a blanket
   timezone shift.
+- For existing sidecars, use [normalize_dates.py](../../../normalize_dates.py) to create a reviewed dry-run plan.
+  Explicit manual dates are authoritative. Preserve and flag legacy differences greater than 48 hours; do not
+  label that heuristic as proven user confirmation. Conflicting or GPS-only timezone evidence requires review.
+  Apply only after scratch-copy tests and approval, with new non-synced plan/backup locations and the viewer stopped.
 
 The viewer can fall back to filenames, year/month folders and mtime, but these are not proof of
 a capture date. The generic merge planner skips undated files unless given a date override.

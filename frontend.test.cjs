@@ -217,6 +217,42 @@ test('date editor uses the original wall clock and follows the renamed item afte
   assert.equal(h.state.undo.count, 1);
 });
 
+test('capture formatting keeps local dates across browser timezones and DST gaps', async () => {
+  const previous = process.env.TZ;
+  try {
+    for (const zone of ['UTC', 'America/New_York', 'Australia/Sydney', 'Asia/Tokyo']) {
+      process.env.TZ = zone;
+      const h = await browser(), ui = await h.load('ui.js');
+      assert.match(ui.fmtFull('2017-01-15T09:28:36+09:00'), /9:28:36 am/);
+      assert.match(ui.fmtDay('2017-01-15T00:28:36+09:00'), /15 January 2017/);
+      assert.match(ui.fmtFull('2020-03-08T02:30:00'), /2:30:00 am/);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous;
+  }
+});
+
+test('date editor original preset splits and saves the explicit capture offset without conversion', async () => {
+  const h = await browser();
+  h.seed([row('A')]);
+  h.route('GET', '/api/item/A/date', () => ({
+    date: '2017-01-15T00:28:36Z', original: '2017-01-15T09:28:36+09:00',
+    rel: 'photo.jpg', organized: false, prefixed: false,
+  }));
+  h.route('GET', '/api/item/A/date?date=2017-01-15T09%3A28%3A36%2B09%3A00', () => ({rel: 'photo.jpg'}));
+  h.route('PUT', '/api/item/A/date', () => ({key: 'A', changed: true, undo: {label: 'Date changed', count: 1}}));
+  h.route('GET', '/api/index', () => listing(null, [row('A')]));
+  const changing = h.actions.changeDate({key: 'A'});
+  await nextTurn();
+  await button(h.modal(), 'Use original time').fire('click');
+  await nextTurn();
+  assert.equal(h.modal().querySelector('input[type=datetime-local]').value, '2017-01-15T09:28:36');
+  assert.equal(h.modal().querySelector('input[type=text]').value, '+09:00');
+  await button(h.modal(), 'Save').fire('click');
+  await changing;
+  assert.equal(h.calls.find(call => call.method === 'PUT').body.date_taken, '2017-01-15T09:28:36+09:00');
+});
+
 test('date editor is available beside Taken in the Details panel', async () => {
   const h = await browser();
   h.seed([row('A')]);

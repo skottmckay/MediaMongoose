@@ -21,12 +21,14 @@ import macos  # noqa: E402
 import photo_id  # noqa: E402
 
 
-def write_jpeg(path, taken=None, colour=(1, 2, 3)):
+def write_jpeg(path, taken=None, colour=(1, 2, 3), offset=None):
     """A tiny JPEG; different colours give different content (and so a different photo id)."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     exif = Image.Exif()
     if taken:
         exif.get_ifd(0x8769)[0x9003] = taken
+        if offset is not None:
+            exif.get_ifd(0x8769)[0x9011] = offset
         exif[0x8769] = exif.get_ifd(0x8769)
     Image.new("RGB", (8, 8), colour).save(path, "JPEG", exif=exif)
 
@@ -42,10 +44,9 @@ def write_warning_jpeg(path):
 
 
 class NameAndFolderDateTests(unittest.TestCase):
-    def test_ios_name_is_utc_and_converted_to_local_time(self):
+    def test_ios_name_retains_utc_without_using_the_machine_timezone(self):
         utc = dt.datetime(2015, 6, 10, 1, 23, 45, tzinfo=dt.timezone.utc)
-        expected = utc.astimezone().replace(tzinfo=None)
-        self.assertEqual(library.date_from_name("20150610_012345678_iOS.jpg"), (expected, "filename_utc"))
+        self.assertEqual(library.date_from_name("20150610_012345678_iOS.jpg"), (utc, "filename_utc"))
 
     def test_other_names_are_local_time_or_date_only(self):
         self.assertEqual(library.date_from_name("WP_20131227_16_08_14_Pro.jpg"),
@@ -53,6 +54,12 @@ class NameAndFolderDateTests(unittest.TestCase):
         self.assertEqual(library.date_from_name("WP_20130331_002.jpg"),
                          (dt.datetime(2013, 3, 31), "filename_date"))
         self.assertIsNone(library.date_from_name("holiday.jpg"))
+
+    def test_mtime_fallback_is_explicit_utc_not_machine_local_time(self):
+        instant = dt.datetime(2017, 1, 15, 0, 28, 36, tzinfo=dt.timezone.utc)
+        when, source = library.derive_date("unknown.jpg", "unknown.jpg", "image",
+                                          int(instant.timestamp() * 1_000_000_000), False, None)
+        self.assertEqual((when, source), (instant, "mtime"))
 
     def test_folder_dates(self):
         self.assertEqual(library.date_from_folders(os.path.join("2015", "2015-12", "x.png")),
@@ -150,6 +157,22 @@ class ScanTests(IndexTestCase):
 
         self.assertEqual((item.date, item.date_source), (dt.datetime(2018, 2, 3, 4, 5, 6), "exif"))
         self.assertIsNone(item.sidecar)
+
+    def test_offset_dates_survive_scan_and_unknown_dates_sort_by_capture_clock(self):
+        path = self.photo("offset.jpg")
+        write_jpeg(path, "2018:02:03 04:05:06", offset="+09:00")
+        self.photo("unknown.jpg", "2018:02:03 03:05:06")
+        library.write_json(os.path.join(self.root, "unknown.json"),
+                           {"id": "unknown", "date_taken": "2018-02-03T03:05:06"})
+        items = self.rescan()
+        self.assertEqual(items["offset.jpg"].date.isoformat(), "2018-02-03T04:05:06+09:00")
+        self.assertEqual([i.rel for i in self.index.items], ["unknown.jpg", "offset.jpg"])
+        self.index.scan()
+        self.assertEqual(self.index.by_key[items["offset.jpg"].key].date.isoformat(), "2018-02-03T04:05:06+09:00")
+        library.write_json(os.path.join(self.root, "offset.json"),
+                           {"id": "offset", "date_taken": "2018-02-03T04:05:06+09:00"})
+        self.rescan()
+        self.assertEqual(self.index.first_taken(["offset", "unknown"]).isoformat(), "2018-02-03T03:05:06")
 
     def test_only_media_files_are_items(self):
         self.photo("real.jpg", taken="2018:02:03 04:05:06")

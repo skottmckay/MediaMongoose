@@ -267,7 +267,9 @@ with space around them rather than an enlarged, cropped centre. Normal photos an
 `date_taken` and the identity fields (`id`, `file`, `type`, `date_source`, `converted_from`, `trimmed_from`, `panorama_from`) are read-only.
 Use **Change date and time** beside Taken (or in the metadata editor) to correct the full capture date/time.
 **Use original time** presets the saved `original_date_taken`, falling back to embedded capture metadata when
-the original is local. Values are local wall-clock times and are not converted between UTC or the browser's timezone.
+the original is local. Values are capture-local wall-clock times, never converted to the browser's timezone.
+The optional UTC offset is preserved when known; leave it blank when unknown. The preset also retains an embedded
+offset or one established by matching the original local clock with its Apple Photos UTC timestamp.
 The dialog previews the destination. A path ending in `YYYY\MM` within its indexed root is treated as organized:
 the media and sidecar move together to the corrected year/month, retaining any preceding folders.
 Other folders are never relocated. An existing leading date/time prefix is updated; no prefix is added to an
@@ -276,6 +278,56 @@ Corrections set `date_source` to `manual` and append the previous date/source/pa
 renames also retain the old basename in `previous_names`. Undo restores the date and paths without discarding
 later edits to other metadata. Destination collisions are rejected, never overwritten. Open cloud-only originals
 before correcting them; the correction itself does not download media. Restarting loses in-memory Undo history.
+
+### Capture dates and timezone cleanup
+
+`date_taken` retains a known capture offset, for example `2017-01-15T09:28:36+09:00`. Without an offset it
+is a local clock with an unknown timezone, not an assumed UTC instant. Display, date grouping, ordering and
+organized paths use the capture-local clock. The viewer preserves EXIF `OffsetTimeOriginal` and Apple video
+capture offsets; a UTC-only iOS filename remains explicitly UTC instead of being shifted to the server's timezone.
+The approximate file-modified-time fallback is also explicitly UTC, not a guessed local capture time.
+The UI labels known offsets and unknown timezones. Legacy video containers can incorrectly mark local clocks
+as UTC: that fallback remains flagged, not silently migrated.
+
+Use the cleanup script to generate a reviewable plan before changing existing sidecars:
+
+```powershell
+python normalize_dates.py --config "C:\MediaViewer\config.json" --plan "D:\temp\dates.json"
+# Or use --root "C:\Photos\Test copy" instead of --config.
+# Review the plan, back up the library, and close all viewers before applying:
+python normalize_dates.py --config "C:\MediaViewer\config.json" --plan "D:\temp\dates.json" --apply --backup-dir "D:\temp\date-backup"
+```
+
+Use a writable non-synced location on other machines. Plan and backup paths must be outside media roots and
+OneDrive; use new paths, not existing plans/backups. No configuration, collections or media bytes are rewritten.
+Only known-local media and sidecars are read; cloud-only files are reported without downloading.
+
+The script prefers embedded capture offsets, then consistent local/UTC pairs or trustworthy source offsets.
+Differences **under five minutes** use that order of preference instead of remaining unresolved, including
+quarter-hour offset matching for local/UTC pairs. Exactly five minutes or larger remains a conflict.
+For videos, when offset-bearing QuickTime capture metadata agrees with Apple Photos capture metadata,
+a conflicting container creation date is ignored and recorded in the plan as `ignored_container_date`.
+Container creation can reflect later export/conversion, not capture. Without agreeing capture sources,
+the disagreement remains unresolved; geographic timezone inference does not replace recorded capture offsets.
+It never guesses a timezone from the current machine. Cases marked
+`capture-local time unknown; GPS alone requires confirmation` are `leave_as_is`: their existing dates and files
+are retained, and refresh/apply skip them. Larger conflicts and missing sidecars remain unresolved.
+Explicit `manual` dates always win, even for small corrections.
+A legacy sidecar differing from the original clock by **more than 48 hours** is preserved and flagged for review;
+that heuristic is not proof of a user correction.
+
+To reconsider only unresolved entries after updating cleanup rules, add `--refresh` to the dry-run command.
+The existing plan is updated in place, with its previous contents saved as `<plan>.before-refresh` (must not
+already exist). Other decisions remain unchanged, and the script reports how many entries left unresolved.
+Refreshing does not apply media changes; apply still revalidates every proposed source and destination.
+
+Changes use the date editor's paired move/rename rules and preserve IDs, collection membership and media modified
+times. Apply preflights all planned sources, hashes and destinations, then rechecks immediately before each change.
+Sidecar byte backups and a progress journal are persisted outside the library. A failed batch attempts to restore
+completed changes; any recovery failure is explicit and retains the journal/backups. Re-run planning after changes
+or a partial recovery rather than reusing a stale plan. Correction history retains previous dates and timezone sources.
+Transient permission failures are reported and retried at most twice, only after verifying the original media,
+metadata and destinations are intact following rollback.
 
 Details prefers the saved `place`, falling back to an offline city/state/country lookup of the coordinates, then
 coordinates if no name is available. The name links to the map when coordinates exist; coordinates remain in the
@@ -381,11 +433,16 @@ Failures open a message box that stays until acknowledged with **OK** (or Enter)
 
 Original photos and their sidecars are unchanged. A new JPEG and `.json` are saved beside the earliest photo as
 `<YYYYMMDD-HHMMSS>.<id>.jpg` / `<YYYYMMDD-HHMMSS>.<id>.json`, using a fresh content-based ID. The result opens in Photo
-view and is added to the current collection, if one was open. Its date comes from the earliest photo (also written
-to JPEG EXIF). Tags and people are combined without duplicates, distinct titles/descriptions are joined, and other
+view and is added to the current collection, if one was open. Its date comes from the earliest photo's chosen
+capture time, including manual corrections, never the stitching time. The same clock is written to JPEG EXIF;
+known offsets are written to `OffsetTime` and `OffsetTimeOriginal`, while unknown offsets remain absent.
+The JPEG capture time and offset must match the panorama sidecar before anything is published.
+Tags and people are combined without duplicates, distinct titles/descriptions are joined, and other
 metadata such as location/place/event uses the first non-empty value in capture order. `source` is `panorama`;
 read-only `panorama_from` records every original's root, relative filename and complete source metadata, preserving
-conflicting values and source identities without assigning an original's ID to the new photo.
+conflicting values and source identities without assigning an original's ID to the new photo. Input-specific
+`original_date_taken`, correction history and Apple Photos metadata remain only inside `panorama_from`;
+they are not inherited as the panorama's own dates. Its timezone source follows the first photo's chosen date.
 
 All stitching scratch files are under the configured `temp_dir` (the OS temp folder if omitted), never beside
 the photos unless that location was explicitly configured. The folder is created if needed; an unavailable or

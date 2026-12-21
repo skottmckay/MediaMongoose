@@ -139,7 +139,7 @@ def probe_image(path):
     try:
         with Image.open(path) as im:
             exif = im.getexif()
-            taken = fo.parse_exif_datetime(exif.get_ifd(0x8769).get(0x9003))
+            taken = fo.exif_capture(exif)
             return {"taken": taken.isoformat() if taken else None,
                     "location": fo.exif_location(exif.get_ifd(0x8825)),
                     "description": clean_text(exif.get(0x010E))}

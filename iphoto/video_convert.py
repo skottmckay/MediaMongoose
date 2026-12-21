@@ -28,6 +28,7 @@ OneDrive online-only files are listed and left alone: converting them would down
 plan.py and copy_plan.py use the same conversion when merging a folder.
 """
 import argparse
+import datetime as dt
 import os
 import shutil
 import subprocess
@@ -104,9 +105,14 @@ def keep_tags(found):
     created = fo.resolve_video_time({"creation_time": raw}) if raw else None
     if created:
         # Without this ffmpeg reads an AVI's zone-less time as local and stores it as UTC (shifting it)
-        args += ["-metadata", "creation_time=%sZ" % created[0].isoformat()]
+        clock = created[0]
+        utc = clock.astimezone(dt.timezone.utc) if clock.tzinfo else clock
+        args += ["-metadata", "creation_time=%sZ" % utc.replace(tzinfo=None).isoformat()]
+        if clock.tzinfo and not found["tags"].get("com.apple.quicktime.creationdate"):
+            args += ["-metadata", "com.apple.quicktime.creationdate=%s" % clock.isoformat()]
     flags = "+faststart"
-    if any(k.startswith("com.apple.quicktime.") or k == "location" for k in found["tags"]):
+    if ((created and created[0].tzinfo)
+            or any(k.startswith("com.apple.quicktime.") or k == "location" for k in found["tags"])):
         flags += "+use_metadata_tags"  # keeps a phone's place (and an iPhone's creation date and camera)
         args += ["-metadata", "major_brand=", "-metadata", "minor_version=", "-metadata", "compatible_brands="]
     return args + ["-movflags", flags]

@@ -76,7 +76,10 @@ function summary(d) {
   const out = [el('div', {class: 'p-title' + (title ? '' : ' none')}, title || 'No title')];
   if (m.description) out.push(el('p', {class: 'p-desc'}, String(m.description)));
 
+  const offset = d.date.match(/(?:Z|[+-]\d{2}:\d{2})$/)?.[0];
   out.push(row('Taken', fmtFull(d.date),
+    el('div', {class: 'note'}, offset ? `UTC offset: ${offset === 'Z' ? '+00:00 (Z)' : offset}`
+      : 'Timezone unknown (local clock only).'),
     d.inferred ? el('div', {class: 'note'}, `Approximate: worked out from the ${DATE_SOURCES[d.date_source] || d.date_source}.`) : null,
     el('div', {}, el('button', {onclick: () => emit('change-date', d)}, 'Change date and time'))));
 

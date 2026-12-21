@@ -54,10 +54,14 @@ export function setButton(button, iconName, label) {
 
 // ---- formatting ----
 
-const parse = iso => new Date(iso.length === 10 ? iso + 'T00:00:00' : iso);
-const longDay = new Intl.DateTimeFormat('en-AU', {weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'});
-const full = new Intl.DateTimeFormat('en-AU', {dateStyle: 'full', timeStyle: 'medium'});
-const short = new Intl.DateTimeFormat('en-AU', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'});
+// UTC is only a formatting device: keep the capture clock, without converting its offset.
+const parse = iso => {
+  const clock = iso.replace(/(?:Z|[+-]\d{2}:\d{2})$/, '');
+  return new Date((clock.length === 10 ? clock + 'T00:00:00' : clock) + 'Z');
+};
+const longDay = new Intl.DateTimeFormat('en-AU', {weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'});
+const full = new Intl.DateTimeFormat('en-AU', {dateStyle: 'full', timeStyle: 'medium', timeZone: 'UTC'});
+const short = new Intl.DateTimeFormat('en-AU', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC'});
 export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
   'October', 'November', 'December'];

@@ -54,12 +54,27 @@ export async function changeDate(detail) {
       width: 520,
       canClose: () => !saving,
       build: close => {
-        const input = el('input', {type: 'datetime-local', id: 'capture-date', step: '1', value: options.date,
+        const splitDate = date => {
+          const offset = date.match(/(?:Z|[+-]\d{2}:\d{2})$/)?.[0] || '';
+          return {clock: date.slice(0, date.length - offset.length), offset};
+        };
+        const initial = splitDate(options.date);
+        const input = el('input', {type: 'datetime-local', id: 'capture-date', step: '1', value: initial.clock,
           autofocus: true});
+        const offset = el('input', {type: 'text', id: 'capture-offset', value: initial.offset,
+          placeholder: 'Z or +HH:MM / -HH:MM; blank if unknown'});
+        const enteredDate = () => input.value + offset.value.trim();
+        const timezoneText = () => {
+          const value = offset.value.trim();
+          return value ? `UTC offset: ${value === 'Z' ? '+00:00 (Z)' : value}` : 'Timezone unknown (local clock only).';
+        };
+        const timezone = el('p', {class: 'hint'}, timezoneText());
         const preview = el('p', {class: 'hint date-path'}, `Destination: ${options.rel}`);
         const error = el('p', {class: 'trim-error', role: 'alert', hidden: true});
         const preset = el('button', {type: 'button', disabled: !options.original, onclick: () => {
-          input.value = options.original;
+          const original = splitDate(options.original);
+          input.value = original.clock;
+          offset.value = original.offset;
           updatePreview();
           input.focus();
         }}, 'Use original time');
@@ -68,9 +83,10 @@ export async function changeDate(detail) {
         let revision = 0;
         async function updatePreview() {
           const mine = ++revision;
+          timezone.textContent = timezoneText();
           preview.textContent = 'Checking destination...';
           try {
-            const plan = await api(`/api/item/${key}/date?date=${encodeURIComponent(input.value)}`);
+            const plan = await api(`/api/item/${key}/date?date=${encodeURIComponent(enteredDate())}`);
             if (mine === revision) preview.textContent = `Destination: ${plan.rel}`;
           } catch (e) {
             if (mine === revision) preview.textContent = e.message;
@@ -79,7 +95,7 @@ export async function changeDate(detail) {
         async function submit() {
           if (saving) return;
           saving = true;
-          [input, preset, cancel, save].forEach(c => { c.disabled = true; });
+          [input, offset, preset, cancel, save].forEach(c => { c.disabled = true; });
           error.hidden = true;
           try {
             if (current()?.key !== key) throw new Error('The current photo changed; reopen the date editor.');
@@ -87,23 +103,26 @@ export async function changeDate(detail) {
               closed = true;
               await closeVideoForDelete();
             }
-            const result = await api(`/api/item/${key}/date`, {method: 'PUT', body: {date_taken: input.value}});
+            const result = await api(`/api/item/${key}/date`, {method: 'PUT', body: {date_taken: enteredDate()}});
             if (result.changed) invalidateLibrary();
             close(result);
           } catch (e) {
             error.textContent = e.message;
             error.hidden = false;
-            [input, cancel, save].forEach(c => { c.disabled = false; });
+            [input, offset, cancel, save].forEach(c => { c.disabled = false; });
             preset.disabled = !options.original;
             saving = false;
           }
         }
-        input.addEventListener('input', updatePreview);
-        input.addEventListener('keydown', e => {
-          if (e.key === 'Enter') { e.preventDefault(); submit(); }
+        [input, offset].forEach(control => {
+          control.addEventListener('input', updatePreview);
+          control.addEventListener('keydown', e => {
+            if (e.key === 'Enter') { e.preventDefault(); submit(); }
+          });
         });
         return el('div', {},
           el('label', {for: 'capture-date'}, 'Capture date and time'), input,
+          el('label', {for: 'capture-offset'}, 'UTC offset (optional)'), offset, timezone,
           el('p', {}, preset, options.original ? ` ${options.original.replace('T', ' ')}`
             : ' Original time unavailable; open a cloud original first.'),
           el('p', {class: 'hint'}, 'Times are used exactly as entered, without timezone conversion. '
