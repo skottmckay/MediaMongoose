@@ -25,6 +25,7 @@ FOLDER_PORT = 8766  # next to the default 8765, so a viewer on a folder can run 
 FOLDER_CACHE = "folder_cache"  # <app dir>\folder_cache\<tag>: everything cached for one --folder; nothing else in it
 
 DEFAULT_PORT = 8765
+DEFAULT_CONVERSION_CACHE_MAX_MB = 1024
 
 
 @dataclass
@@ -42,6 +43,7 @@ class Config:
     index_name: str = "index_cache.json"
     folder: str | None = None  # set only for --folder, so another launch can identify and reuse this viewer
     temp_dir: str = field(default_factory=tempfile.gettempdir)
+    conversion_cache_max_mb: int = DEFAULT_CONVERSION_CACHE_MAX_MB
 
     def cache_path(self, *parts):
         return os.path.join(self.app_dir, *parts)
@@ -102,8 +104,11 @@ def from_dict(data, app_dir=APP_DIR):
     temp_dir = data["temp_dir"] if "temp_dir" in data else tempfile.gettempdir()
     if not isinstance(temp_dir, str) or not temp_dir.strip() or not os.path.isabs(temp_dir):
         raise ValueError("temp_dir must be an absolute folder path")
+    cache_max = data.get("conversion_cache_max_mb", DEFAULT_CONVERSION_CACHE_MAX_MB)
+    if type(cache_max) is not int or cache_max <= 0:
+        raise ValueError("conversion_cache_max_mb must be a positive integer (MiB)")
     return Config(roots, data["collections_dir"], int(data.get("port", DEFAULT_PORT)), app_dir,
-                  temp_dir=os.path.normpath(temp_dir))
+                  temp_dir=os.path.normpath(temp_dir), conversion_cache_max_mb=cache_max)
 
 
 def directory_settings(directory, app_dir=APP_DIR):
@@ -111,7 +116,7 @@ def directory_settings(directory, app_dir=APP_DIR):
     root = _directory_root(directory)
     return {"roots": [{"name": root.name, "path": root.path}],
             "collections_dir": os.path.join(app_dir, "collections"), "port": DEFAULT_PORT,
-            "temp_dir": tempfile.gettempdir()}
+            "temp_dir": tempfile.gettempdir(), "conversion_cache_max_mb": DEFAULT_CONVERSION_CACHE_MAX_MB}
 
 
 def load(path=None, default_directory=None):

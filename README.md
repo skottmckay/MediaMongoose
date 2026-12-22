@@ -140,6 +140,7 @@ Edit the paths before starting:
   ],
   "collections_dir": "C:\\Photos\\Collections",
   "temp_dir": "C:\\MediaViewer\\Temp",
+  "conversion_cache_max_mb": 1024,
   "port": 8765
 }
 ```
@@ -171,6 +172,14 @@ python server.py --config "C:\MediaViewer\config.json"
 - Restart after changing the config. Rescan refreshes files and collections but does not reload root settings.
   Keep the config, media, sidecars and collections in backups; thumbnails and converted-video caches can be
   regenerated. Do not delete the whole app directory as cache cleanup.
+- `conversion_cache_max_mb` is a positive integer in MiB, defaulting to `1024` (1 GiB), even in existing configs
+  that omit it. It limits the combined full-size display JPEGs (`cache\heic`, including sidecar-rotated images)
+  and playback MP4s (`cache\video`). Startup and new conversions evict the least recently used copies first;
+  cache hits update their last-use times, which persist across restarts. Thumbnails, indexes, config, sidecars,
+  originals and collections are unaffected. Folder mode uses the same default for each isolated folder cache.
+  Active conversions/responses may temporarily exceed the budget. An oversized display image is removed after
+  its response; an oversized video is retained for playback/range requests until another conversion needs space,
+  shutdown or the next startup. Evicted copies regenerate when opened. Cleanup failures are reported in the terminal.
 
 ### First-run bootstrap (optional)
 
@@ -503,7 +512,8 @@ Everything else is converted first. If a browser reports HEVC support but errors
 shows no picture within 6 s (a wedged hardware decoder), the viewer retries once with the converted H.264 copy, then
 shows a message instead of a blank player. Restarting the browser clears a wedged decoder.
 
-The cached copies are never pruned. To avoid them, convert a library's unplayable videos (Motion-JPEG `.avi`, PCM
+Playback copies share the configurable conversion-cache budget described above. To avoid them, convert a library's
+unplayable videos (Motion-JPEG `.avi`, PCM
 audio) to `.mp4` once with `python .\iphoto\video_convert.py <folder>` (lists them; add `--apply` to convert,
 which moves the originals to the Recycle Bin); `iphoto\plan.py` does the same for videos merged into a library.
 The sidecar keeps the photo's id and collections and records the original as `converted_from`.

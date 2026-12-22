@@ -195,14 +195,10 @@ class Handler(BaseHTTPRequestHandler):
     def media_file(self, query, key):
         item = self.app.item(key)
         self.app.index.hydrate_sidecar_for_open(item)
-        if item.kind == "image":
-            path, ctype = self.app.media.display_image(item)
-        else:
-            state, path = self.app.media.video_source(item, hevc=query.get("hevc") == "1")
+        with self.app.media.source(item, hevc=query.get("hevc") == "1") as (state, path, ctype):
             if state != "ready":
                 return self.send_json({"state": state}, 409)
-            ctype = "video/mp4"
-        self.send_file(path, ctype)
+            self.send_file(path, ctype)
 
     def update_meta(self, query, key):
         body = self.read_body()
@@ -331,12 +327,15 @@ class ViewerHTTPServer(ThreadingHTTPServer):
 
 
 def make_server(cfg, port=None, scan=True):
-    app = App(cfg)
-    handler = type("BoundHandler", (Handler,), {"app": app})
+    handler = type("BoundHandler", (Handler,), {})
     server = ViewerHTTPServer(("127.0.0.1", cfg.port if port is None else port), handler)
-    server.app = app
-    if scan:
-        app.start_scan()
+    try:
+        server.app = handler.app = App(cfg)
+        if scan:
+            server.app.start_scan()
+    except Exception:
+        server.server_close()
+        raise
     return server
 
 

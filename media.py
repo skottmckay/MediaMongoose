@@ -17,10 +17,13 @@ import os
 import random
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 from PIL import Image, ImageOps
 
@@ -61,12 +64,88 @@ class NoPreview(Exception):
     """An online-only file with no thumbnail to be had without downloading it."""
 
 
+class ConversionCache:
+    """One disk budget for completed image/video conversions; cache mtime records last use."""
+
+    def __init__(self, cfg):
+        self.limit = cfg.conversion_cache_max_mb * 1024 * 1024
+        self.lock = threading.RLock()
+        self.active = {}
+        self.entries = OrderedDict()
+        self.total = 0
+        found = []
+
+        def scan_error(error):
+            raise error
+
+        for folder, ext in (("heic", ".jpg"), ("video", ".mp4")):
+            root = cfg.cache_path("cache", folder)
+            if not os.path.exists(root):
+                continue
+            for directory, _, names in os.walk(root, onerror=scan_error):
+                for name in names:
+                    path = os.path.join(directory, name)
+                    if name.endswith(ext) and not os.path.islink(path):
+                        st = os.stat(path)
+                        found.append((st.st_mtime_ns, path, st.st_size))
+        for _, path, size in sorted(found):
+            self.entries[path] = size
+            self.total += size
+        self.prune()
+
+    @contextmanager
+    def protect(self, path, *, prune_on_exit=False):
+        with self.lock:
+            self.active[path] = self.active.get(path, 0) + 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.active[path] -= 1
+                if not self.active[path]:
+                    del self.active[path]
+                # A freshly prepared video must survive until its first playback request.
+                self._prune(keep=None if prune_on_exit else path)
+
+    def used(self, path):
+        with self.lock:
+            st = os.stat(path)
+            os.utime(path, ns=(st.st_atime_ns, time.time_ns()))
+            self.total -= self.entries.pop(path, 0)
+            self.entries[path] = st.st_size
+            self.total += st.st_size
+            self._prune()
+
+    def prune(self):
+        with self.lock:
+            self._prune()
+
+    def _prune(self, keep=None):
+        if self.total <= self.limit:
+            return
+        for path, size in list(self.entries.items()):
+            if path == keep or path in self.active:
+                continue
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                print("Could not evict converted media cache file %s: %s" % (path, error), file=sys.stderr)
+                continue
+            del self.entries[path]
+            self.total -= size
+            if self.total <= self.limit:
+                break
+
+
 class Media:
     def __init__(self, cfg, ffmpeg=None, ffprobe=None):
         self.cfg = cfg
         self.ffmpeg = ffmpeg or programs.find("ffmpeg")
         self.ffprobe = ffprobe or programs.find("ffprobe")
         self.slots = threading.BoundedSemaphore(4)
+        self.conversions = ConversionCache(cfg)
         self.pool = ThreadPoolExecutor(2)
         self.jobs, self.failed, self.info_cache = {}, {}, {}
         self.no_preview = {}  # cached thumbnail path -> time.monotonic() until which not to ask the shell again
@@ -74,6 +153,7 @@ class Media:
 
     def close(self):
         self.pool.shutdown(wait=True)
+        self.conversions.prune()
 
     def _cached(self, folder, parts, ext):
         digest = hashlib.sha1("|".join(map(str, parts)).encode("utf-8")).hexdigest()
@@ -91,6 +171,20 @@ class Media:
     def _turn(im, degrees):
         """The image turned clockwise by degrees (0, 90, 180 or 270)."""
         return im.transpose(TURNS[degrees]) if degrees else im
+
+    @contextmanager
+    def source(self, item, hevc=False):
+        """Keep a conversion alive from lookup through the end of its HTTP response."""
+        folder, ext = ("heic", ".jpg") if item.kind == "image" else ("video", ".mp4")
+        out = self._cached(folder, self._stamp(item), ext)
+        # Video responses can be only one range of a larger playback session.
+        with self.conversions.protect(out, prune_on_exit=item.kind == "image"):
+            if item.kind == "image":
+                path, ctype = self.display_image(item)
+                yield "ready", path, ctype
+            else:
+                state, path = self.video_source(item, hevc)
+                yield state, path, "video/mp4"
 
     # ---- images ----
 
@@ -200,19 +294,21 @@ class Media:
         if not item.rotation and not item.path.lower().endswith(".heic"):
             return item.path, content_type(item.path)
         out = self._cached("heic", self._stamp(item), ".jpg")
-        if not os.path.exists(out):
-            with self.slots:
-                if not os.path.exists(out):
-                    os.makedirs(os.path.dirname(out), exist_ok=True)
-                    tmp = tmp_name(out)
-                    try:
-                        with media_metadata.image_warnings(item.path, "rendering display image"), Image.open(item.path) as im:
-                            turned = self._turn(ImageOps.exif_transpose(im), item.rotation)
-                            self._flatten(turned).save(tmp, "JPEG", quality=90)
-                        os.replace(tmp, out)
-                    finally:
-                        if os.path.exists(tmp):
-                            os.remove(tmp)
+        with self.conversions.protect(out):
+            if not os.path.exists(out):
+                with self.slots:
+                    if not os.path.exists(out):
+                        os.makedirs(os.path.dirname(out), exist_ok=True)
+                        tmp = tmp_name(out)
+                        try:
+                            with media_metadata.image_warnings(item.path, "rendering display image"), Image.open(item.path) as im:
+                                turned = self._turn(ImageOps.exif_transpose(im), item.rotation)
+                                self._flatten(turned).save(tmp, "JPEG", quality=90)
+                            os.replace(tmp, out)
+                        finally:
+                            if os.path.exists(tmp):
+                                os.remove(tmp)
+            self.conversions.used(out)
         return out, "image/jpeg"
 
     # ---- collections ----
@@ -301,31 +397,35 @@ class Media:
         if not item.rotation and playable_natively(os.path.splitext(item.path)[1], vcodec, acodec, hevc):
             return "ready", item.path
         out = self._cached("video", self._stamp(item), ".mp4")
-        if os.path.exists(out):
-            return "ready", out
-        with self.lock:
-            if out in self.failed:
-                return "error", self.failed[out]
-            if out not in self.jobs:
-                self.jobs[out] = self.pool.submit(self._convert, item.path, out, item.rotation)
+        with self.conversions.protect(out):
+            if os.path.exists(out):
+                self.conversions.used(out)
+                return "ready", out
+            with self.lock:
+                if out in self.failed:
+                    return "error", self.failed[out]
+                if out not in self.jobs:
+                    self.jobs[out] = self.pool.submit(self._convert, item.path, out, item.rotation)
         return "converting", None
 
     def _convert(self, src, out, rotation=0):
         tmp = tmp_name(out)
         try:
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            found = video_convert.probe(src, self.ffprobe)
-            audio = found["audio_stream"]
-            proc = subprocess.run(
-                [self.ffmpeg, "-v", "error", "-y", "-i", src, "-map", "0:v:0",
-                 "-map", "0:a:0?" if audio is None else "0:%d" % audio,
-                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                 "-pix_fmt", "yuv420p", "-vf", VIDEO_TURNS[rotation] + "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-                 "-c:a", "aac", "-b:a", "128k",
-                 "-movflags", "+faststart", "-f", "mp4", tmp], capture_output=True, text=True)
-            if proc.returncode:
-                raise RuntimeError(proc.stderr.strip()[-300:] or "ffmpeg failed")
-            os.replace(tmp, out)
+            with self.conversions.protect(out):
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                found = video_convert.probe(src, self.ffprobe)
+                audio = found["audio_stream"]
+                proc = subprocess.run(
+                    [self.ffmpeg, "-v", "error", "-y", "-i", src, "-map", "0:v:0",
+                     "-map", "0:a:0?" if audio is None else "0:%d" % audio,
+                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                     "-pix_fmt", "yuv420p", "-vf", VIDEO_TURNS[rotation] + "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                     "-c:a", "aac", "-b:a", "128k",
+                     "-movflags", "+faststart", "-f", "mp4", tmp], capture_output=True, text=True)
+                if proc.returncode:
+                    raise RuntimeError(proc.stderr.strip()[-300:] or "ffmpeg failed")
+                os.replace(tmp, out)
+                self.conversions.used(out)
         except Exception as e:
             self.failed[out] = str(e)
         finally:

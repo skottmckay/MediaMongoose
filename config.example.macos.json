@@ -7,5 +7,6 @@
   ],
   "collections_dir": "/Users/you/Library/Application Support/MediaViewer/Collections",
   "temp_dir": "/tmp/MediaViewer",
+  "conversion_cache_max_mb": 1024,
   "port": 8765
 }

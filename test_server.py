@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 import warnings
 from contextlib import redirect_stderr
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -181,6 +182,183 @@ class Viewer:
 
     def keys(self, collection=None):
         return [row[0] for row in self.rows(collection)]
+
+
+class ConversionCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.v = Viewer()
+        self.addCleanup(self.v.close)
+        self.v.cfg.conversion_cache_max_mb = 1
+
+    def cached(self, folder, name, size, modified=1):
+        path = self.v.cfg.cache_path("cache", folder, "ab", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as file:
+            file.truncate(size)
+        os.utime(path, (modified, modified))
+        return path
+
+    def conversion_bytes(self):
+        return sum(os.path.getsize(os.path.join(directory, name))
+                   for folder in ("heic", "video")
+                   for directory, _, names in os.walk(self.v.cfg.cache_path("cache", folder))
+                   for name in names if name.endswith((".jpg", ".mp4")))
+
+    def test_startup_enforces_combined_budget_without_touching_other_data(self):
+        old = self.cached("heic", "old.jpg", 600_000, 1)
+        recent = self.cached("video", "recent.mp4", 600_000, 2)
+        keep = [self.cached("thumbs", "thumb.jpg", 2_000_000),
+                self.cached("collections", "cover.jpg", 2_000_000),
+                self.cached("video", "unfinished.tmp", 100)]
+        self.v.jpeg("original.jpg")
+        for path in (self.v.cfg.cache_path("config.json"), self.v.cfg.cache_path("index_cache.json"),
+                     os.path.join(self.v.cfg.collections_dir, "trip.json"), self.v.path("original.json")):
+            library.write_json(path, {"keep": "unchanged"})
+            keep.append(path)
+        original = {path: Path(path).read_bytes() for path in (*keep, self.v.path("original.jpg"))}
+
+        httpd = server.make_server(self.v.cfg, port=0, scan=False)
+        self.addCleanup(httpd.server_close)
+
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(recent))
+        self.assertLessEqual(self.conversion_bytes(), 1024 * 1024)
+        self.assertEqual({path: Path(path).read_bytes() for path in original}, original)
+
+    def test_cache_hit_changes_eviction_order_and_survives_restart(self):
+        first = self.cached("heic", "first.jpg", 400_000, 1)
+        second = self.cached("video", "second.mp4", 400_000, 2)
+        cache = media.ConversionCache(self.v.cfg)
+        with cache.protect(first):
+            cache.used(first)
+
+        cache = media.ConversionCache(self.v.cfg)
+        third = self.cached("video", "third.mp4", 400_000, 3)
+        with cache.protect(third):
+            cache.used(third)
+
+        self.assertTrue(os.path.exists(first))
+        self.assertFalse(os.path.exists(second))
+        self.assertTrue(os.path.exists(third))
+        self.assertLessEqual(self.conversion_bytes(), 1024 * 1024)
+
+    def test_active_responses_are_protected_until_the_last_reader_finishes(self):
+        first = self.cached("heic", "first.jpg", 700_000)
+        cache = media.ConversionCache(self.v.cfg)
+        second = self.v.cfg.cache_path("cache", "video", "ab", "second.mp4")
+        with cache.protect(second):
+            with cache.protect(first, prune_on_exit=True):
+                with cache.protect(first, prune_on_exit=True):
+                    self.cached("video", "second.mp4", 700_000)
+                    cache.used(second)
+                self.assertTrue(os.path.exists(first))
+                self.assertTrue(os.path.exists(second))
+
+        self.assertFalse(os.path.exists(first))
+        self.assertTrue(os.path.exists(second))
+        self.assertLessEqual(self.conversion_bytes(), 1024 * 1024)
+
+    def test_new_display_conversion_evicts_old_video_and_a_hit_refreshes_last_use(self):
+        old = self.cached("video", "old.mp4", 1024 * 1024)
+        self.v.heic("photo.heic")
+        self.v.start()
+        item = self.v.server.app.item(self.v.key("photo.heic"))
+        reader = self.v.server.app.media
+        out = reader._cached("heic", reader._stamp(item), ".jpg")
+
+        status, _, body = self.v.request("GET", "/media/" + item.key)
+
+        self.assertEqual(status, 200)
+        with Image.open(io.BytesIO(body)) as image:
+            self.assertEqual(image.size, (64, 64))
+        self.assertFalse(os.path.exists(old))
+        self.assertLessEqual(self.conversion_bytes(), 1024 * 1024)
+        os.utime(out, (1, 1))
+        with mock.patch.object(media.Image, "open", side_effect=AssertionError("cache hit decoded the original")):
+            self.assertEqual(self.v.request("GET", "/media/" + item.key)[0], 200)
+        self.assertGreater(os.stat(out).st_mtime, 1)
+
+    def test_oversized_display_image_is_served_then_removed(self):
+        path = self.v.path("large.jpg")
+        Image.effect_noise((2048, 2048), 100).convert("RGB").save(path, "JPEG", quality=95)
+        library.write_json(self.v.path("large.json"), {"id": "large-photo", "rotation": 90})
+        original = Path(path).read_bytes()
+        self.v.start()
+
+        status, _, body = self.v.request("GET", "/media/" + self.v.key("large.jpg"))
+
+        self.assertEqual(status, 200)
+        self.assertGreater(len(body), 1024 * 1024)
+        with Image.open(io.BytesIO(body)) as image:
+            self.assertEqual(image.size, (2048, 2048))
+        poll(lambda: self.conversion_bytes() == 0, 5)
+        self.assertEqual(Path(path).read_bytes(), original)
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, "ffmpeg/ffprobe not on PATH")
+    def test_background_video_conversion_shares_budget_and_supports_ranges(self):
+        old = self.cached("heic", "old.jpg", 1024 * 1024)
+        self.v.video("clip.avi", "mjpeg")
+        self.v.start()
+        key = self.v.key("clip.avi")
+        result = poll(lambda: (reply if (reply := self.v.json("GET", "/api/prepare/" + key)[1])["state"]
+                               != "converting" else None), 20)
+        self.assertEqual(result["state"], "ready", result)
+
+        status, headers, body = self.v.request("GET", "/media/" + key, headers={"Range": "bytes=0-31"})
+
+        self.assertEqual((status, len(body)), (206, 32))
+        self.assertTrue(headers["Content-Range"].startswith("bytes 0-31/"))
+        self.assertFalse(os.path.exists(old))
+        self.assertLessEqual(self.conversion_bytes(), 1024 * 1024)
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, "ffmpeg/ffprobe not on PATH")
+    def test_oversized_video_survives_range_requests_but_yields_to_another_conversion(self):
+        self.v.video("clip.avi", "mjpeg")
+        self.v.heic("photo.heic")
+        self.v.start()
+        key = self.v.key("clip.avi")
+        result = poll(lambda: (reply if (reply := self.v.json("GET", "/api/prepare/" + key)[1])["state"]
+                               != "converting" else None), 20)
+        self.assertEqual(result["state"], "ready", result)
+        reader = self.v.server.app.media
+        _, out = reader.video_source(self.v.server.app.item(key))
+        with open(out, "ab") as file:
+            file.truncate(2 * 1024 * 1024)
+
+        for start in (0, 100):
+            with self.subTest(start=start):
+                status, _, body = self.v.request("GET", "/media/" + key,
+                                                headers={"Range": "bytes=%d-%d" % (start, start + 31)})
+                self.assertEqual((status, len(body)), (206, 32))
+                self.assertTrue(os.path.exists(out))
+
+        self.assertEqual(self.v.request("GET", "/media/" + self.v.key("photo.heic"))[0], 200)
+        poll(lambda: not os.path.exists(out), 5)
+        self.assertLessEqual(self.conversion_bytes(), 1024 * 1024)
+
+    def test_eviction_failure_is_reported_and_can_be_retried(self):
+        old = self.cached("heic", "old.jpg", 700_000)
+        cache = media.ConversionCache(self.v.cfg)
+        new = self.cached("video", "new.mp4", 700_000)
+        output = io.StringIO()
+        with redirect_stderr(output), \
+                mock.patch.object(media.os, "remove", side_effect=PermissionError("file in use")), cache.protect(new):
+            cache.used(new)
+
+        self.assertIn(old, output.getvalue())
+        self.assertIn("file in use", output.getvalue())
+        self.assertTrue(os.path.exists(old))
+        self.assertTrue(os.path.exists(new))
+        cache.prune()
+        self.assertFalse(os.path.exists(old))
+        self.assertLessEqual(self.conversion_bytes(), 1024 * 1024)
+
+    def test_failed_bind_does_not_run_startup_cleanup(self):
+        self.v.start()
+        path = self.cached("heic", "oversized.jpg", 2 * 1024 * 1024)
+        with self.assertRaises(OSError):
+            server.make_server(self.v.cfg, port=self.v.server.server_address[1], scan=False)
+        self.assertTrue(os.path.exists(path))
 
 
 class ImageWarningTests(unittest.TestCase):
@@ -2945,6 +3123,24 @@ class ConfigFileTests(unittest.TestCase):
             with self.subTest(path=path):
                 library.write_json(self.path, {**data, "temp_dir": path})
                 with self.assertRaisesRegex(ValueError, "temp_dir must be an absolute folder path"):
+                    config.load(self.path)
+
+    def test_conversion_cache_budget_defaults_and_loads_without_rewriting_config(self):
+        settings = config.directory_settings(self.directory, os.path.dirname(self.path))
+        del settings["conversion_cache_max_mb"]
+        library.write_json(self.path, settings)
+        original = Path(self.path).read_bytes()
+        self.assertEqual(config.load(self.path).conversion_cache_max_mb, 1024)
+        self.assertEqual(Path(self.path).read_bytes(), original)
+        library.write_json(self.path, {**settings, "conversion_cache_max_mb": 256})
+        self.assertEqual(config.load(self.path).conversion_cache_max_mb, 256)
+
+    def test_invalid_conversion_cache_budget_is_rejected(self):
+        settings = config.directory_settings(self.directory, os.path.dirname(self.path))
+        for value in (None, True, False, 0, -1, 1.5, "1024", []):
+            with self.subTest(value=value):
+                library.write_json(self.path, {**settings, "conversion_cache_max_mb": value})
+                with self.assertRaisesRegex(ValueError, "conversion_cache_max_mb must be a positive integer"):
                     config.load(self.path)
 
 
