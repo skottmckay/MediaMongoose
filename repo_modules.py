@@ -1,4 +1,4 @@
-"""Explicit bridge to the repository's Apple Photos preparation helpers."""
+"""Explicit bridge to the shared media metadata, identity and video conversion helpers."""
 import os
 import sys
 

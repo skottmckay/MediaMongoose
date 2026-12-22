@@ -45,13 +45,13 @@ def tools():
                 install = ("The official Hugin DMG is Intel-only. The third-party Apple Silicon source tap is:\n"
                            "  https://github.com/danwald/homebrew-hugin\n"
                            "Its formula may need Homebrew-version or VIGRA compatibility updates; see the "
-                           "macOS setup notes in README.md before installing. After installation, restart "
-                           "MediaView. All eight Hugin command-line tools are required.")
+                           "macOS Hugin notes in INSTALL.md before installing. After installation, restart "
+                           "MediaMongoose. All eight Hugin command-line tools are required.")
             elif sys.platform == "darwin":
                 install = ("Install an Intel macOS Hugin build, or place Hugin.app in /Applications or "
-                           "~/Applications, then restart MediaView. All Hugin command-line tools are required.")
+                           "~/Applications, then restart MediaMongoose. All Hugin command-line tools are required.")
             else:
-                install = "Install it with 'winget install --id Hugin.Hugin -e', then restart MediaView."
+                install = "Install it with 'winget install --id Hugin.Hugin -e', then restart MediaMongoose."
             raise PanoramaError("Panoramas need Hugin (%s not found). %s" % (name, install))
         found[name] = path
     return found

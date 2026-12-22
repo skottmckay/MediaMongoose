@@ -91,11 +91,13 @@ Either keep updating the export from the original Mac, or export to a new, empty
 | --- | --- |
 | `bash ./export-photos.sh` | Run the first full export, or re-export new and changed items. This also re-exports photos edited since their last export, restores exported files that were deleted, and retries items reported as `missing`. |
 | `bash ./export-photos.sh --only-new` | Export only items that have never been exported. Use this for routine updates. |
-| `bash ./export-photos.sh --dry-run` | Show what would be exported without downloading or writing files. You can combine this option with either mode above. |
+| `bash ./export-photos.sh --dry-run` | Show what would be exported without exporting/downloading media. The wrapper still creates the destination/log directory and writes a run log; it is not filesystem-read-only. You can combine it with either mode above. |
 | `bash ./export-photos.sh --only-new --dry-run --limit 5` | Run a quick check before a long export. |
 
 The script passes any extra arguments to `osxphotos export`.
-Each run saves a timestamped `.log` file and `.csv` report in `<export folder>/logs/`.
+Each run writes a timestamped `.log` and asks osxphotos to save a `.csv` report under
+`<export folder>/logs/`. The wrapper initializes that directory and its log even for `--dry-run`;
+report contents/availability depend on osxphotos and its selected mode.
 Only run one export into the same folder at a time.
 
 ## Configuration

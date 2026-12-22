@@ -1,19 +1,21 @@
+import datetime as dt
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import collection_store  # noqa: E402
-import import_saved  # noqa: E402
 import library  # noqa: E402
 import normalize_locations  # noqa: E402
 import normalize_dates  # noqa: E402
+from repo_modules import media_metadata as fo, video_convert  # noqa: E402
 from test_library import IndexTestCase, write_jpeg  # noqa: E402
 
 
@@ -24,18 +26,14 @@ class ModuleImportTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_helpers_load_only_from_this_checkout_without_flickr_modules(self):
+    def test_shared_helpers_load_only_from_this_checkout(self):
         script = """
 import pathlib
-import sys
 import repo_modules
-import copy_plan
-import plan
 root = pathlib.Path.cwd().resolve()
 for module in (repo_modules, repo_modules.media_metadata, repo_modules.photo_id,
-               repo_modules.video_convert, copy_plan, plan):
+               repo_modules.video_convert):
     assert pathlib.Path(module.__file__).resolve().is_relative_to(root), module.__file__
-assert 'organize' not in sys.modules and 'apply' not in sys.modules
 """
         result = subprocess.run([sys.executable, "-c", script],
                                 cwd=os.path.dirname(os.path.abspath(__file__)),
@@ -455,69 +453,95 @@ class DateCleanupTests(IndexTestCase):
         self.assertEqual({p: Path(p).read_bytes() for p in before}, before)
 
 
-class SavedImportTests(IndexTestCase):
+FFMPEG, FFPROBE = shutil.which("ffmpeg"), shutil.which("ffprobe")
+
+
+class VideoConversionTests(unittest.TestCase):
     def setUp(self):
-        super().setUp()
-        self.camera, self.saved = self.make_root("Cam"), self.make_root("Sav")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
 
-    def build(self):
-        self.index = self.make_index(("Camera Roll", self.camera), ("Saved pictures", self.saved))
-        self.items = {(i.root, i.rel): i for i in self.index.items}
-        return collection_store.CollectionStore(os.path.join(self.tmp, "collections"))
+    def test_video_tag_copy_preserves_nonzero_offset_without_double_utc_suffix(self):
+        args = video_convert.keep_tags({"tags": {"creation_time": "2017-01-15T09:28:36+09:00"}})
+        self.assertIn("creation_time=2017-01-15T00:28:36Z", args)
+        self.assertIn("com.apple.quicktime.creationdate=2017-01-15T09:28:36+09:00", args)
+        self.assertIn("+faststart+use_metadata_tags", args)
 
-    def test_trip_folders_become_collections_and_identical_copies_share_an_id(self):
-        self.photo("Trip A/x.jpg", "2015:04:10 03:37:47", (1, 1, 1), root=self.saved)
-        self.photo("Trip A/y.jpg", "2015:04:11 00:00:00", (2, 2, 2), root=self.saved)
-        self.photo("Receipts/r.jpg", "2015:04:12 00:00:00", (3, 3, 3), root=self.saved)
-        self.photo("loose.jpg", "2015:04:13 00:00:00", (4, 4, 4), root=self.saved)
-        os.makedirs(os.path.join(self.camera, "2015"))
-        shutil.copy2(os.path.join(self.saved, "Trip A", "x.jpg"), os.path.join(self.camera, "2015", "x.jpg"))
-        store = self.build()
-        saved_x = self.items[("Saved pictures", os.path.join("Trip A", "x.jpg"))]
-        camera_x = self.items[("Camera Roll", os.path.join("2015", "x.jpg"))]
-        self.index.update_meta(saved_x, {"title": "Glacier", "tags": ["alaska", "cruise"]})
-        self.index.update_meta(camera_x, {"tags": ["cruise", "family"]})
+    @unittest.skipUnless(FFMPEG and FFPROBE, "needs ffmpeg and ffprobe on PATH")
+    def test_camera_avi_becomes_h264_mp4_with_same_date_without_changing_original(self):
+        avi = Path(self.tmp.name, "camera.avi")
+        mp4 = Path(self.tmp.name, "camera.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=65x49:rate=10:duration=1",
+                        "-f", "lavfi", "-i", "sine=duration=1:sample_rate=11025",
+                        "-c:v", "mjpeg", "-c:a", "pcm_u8", str(avi)], check=True)
+        # AVI IDIT needs a zone-less camera timestamp that FFmpeg cannot write.
+        data = bytearray(avi.read_bytes())
+        at = data.find(b"JUNK")
+        size = struct.unpack_from("<I", data, at + 4)[0]
+        idit = b"FRI JUN 26 20:20:27 2009\n\x00"
+        rest = size - 8 - len(idit)
+        data[at:at + 8 + size] = (b"IDIT" + struct.pack("<I", len(idit)) + idit
+                                + b"JUNK" + struct.pack("<I", rest) + bytes(rest))
+        avi.write_bytes(data)
+        os.utime(avi, (1.2e9, 1.2e9))
+        before = avi.read_bytes()
 
-        trips, loose, skipped = import_saved.group_saved(
-            [i for i in self.index.items if i.root == "Saved pictures"], import_saved.DEFAULT_EXCLUDE)
-        exact, similar, unread = import_saved.find_matches(
-            list(self.items[k] for k in self.items if k[0] == "Saved pictures"),
-            [camera_x], import_saved.Digests())
+        video_convert.convert(str(avi), str(mp4), FFMPEG, FFPROBE)
 
-        self.assertEqual((sorted(trips), len(loose), len(skipped)), (["Trip A"], 1, 1))
-        self.assertEqual(([(s.rel, c.rel) for s, c in exact], similar, unread),
-                         ([(os.path.join("Trip A", "x.jpg"), os.path.join("2015", "x.jpg"))], [], []))
+        got = fo.probe_video(str(mp4), FFPROBE)
+        self.assertEqual((got["vcodec"], got["acodec"]), ("h264", "aac"))
+        self.assertEqual(fo.resolve_video_time(got["tags"])[0], dt.datetime(2009, 6, 26, 20, 20, 27))
+        self.assertEqual(avi.read_bytes(), before)
+        self.assertEqual(mp4.stat().st_mtime, 1.2e9)
 
-        self.assertEqual(import_saved.apply(self.index, store, trips, exact, similar), (1, 0))
+    @unittest.skipUnless(FFMPEG and FFPROBE, "needs ffmpeg and ffprobe on PATH")
+    def test_h264_with_pcm_audio_keeps_video_packets_place_and_date(self):
+        mov = os.path.join(self.tmp.name, "phone.mov")
+        mp4 = os.path.join(self.tmp.name, "phone.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+                        "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libx264", "-c:a", "pcm_s16le",
+                        "-metadata", "creation_time=2023-11-03T08:36:05Z",
+                        "-metadata", "com.apple.quicktime.location.ISO6709=-42.1234+145.5678+010.000/",
+                        "-movflags", "use_metadata_tags", mov], check=True)
 
-        collection = store.get("saved-trip-a")
-        self.assertEqual(len(collection["items"]), 2)
-        self.assertEqual(library.read_sidecar(camera_x.sidecar)["id"], saved_x.id)
-        self.assertEqual(library.read_sidecar(camera_x.sidecar)["title"], "Glacier")
-        merged = ["alaska", "cruise", "family"]
-        self.assertEqual(library.read_sidecar(camera_x.sidecar)["tags"], merged)
-        self.assertEqual(library.read_sidecar(saved_x.sidecar)["tags"], merged)
-        self.assertNotIn("copied_from", library.read_sidecar(saved_x.sidecar))
-        self.assertIsNone(self.items[("Saved pictures", os.path.join("Receipts", "r.jpg"))].sidecar)
-        self.assertIsNone(self.items[("Saved pictures", "loose.jpg")].sidecar)
-        self.assertEqual(import_saved.apply(self.index, store, trips, exact, similar), (0, 0))
+        def video_md5(path):
+            return subprocess.run([FFMPEG, "-v", "error", "-i", path, "-map", "0:v", "-c", "copy", "-f", "md5", "-"],
+                                  capture_output=True, text=True, check=True).stdout
 
-    def test_an_edited_copy_records_the_original_it_was_copied_from_and_shares_its_tags(self):
-        self.photo("orig.jpg", "2016:01:01 01:01:01", (5, 5, 5), root=self.camera)
-        self.photo("Trip B/edited.jpg", "2016:01:01 01:01:01", (6, 6, 6), root=self.saved)
-        store = self.build()
-        original = self.items[("Camera Roll", "orig.jpg")]
-        edited = self.items[("Saved pictures", os.path.join("Trip B", "edited.jpg"))]
-        self.index.update_meta(original, {"tags": ["laos"]})
+        before = video_md5(mov)
+        video_convert.convert(mov, mp4, FFMPEG, FFPROBE)
 
-        exact, similar, _ = import_saved.find_matches([edited], [original], import_saved.Digests())
-        import_saved.apply(self.index, store, {"Trip B": [edited]}, exact, similar)
+        self.assertEqual(video_md5(mp4), before)
+        got = fo.probe_video(mp4, FFPROBE)
+        self.assertEqual(got["acodec"], "aac")
+        self.assertEqual(got["location"], {"lat": -42.1234, "lon": 145.5678, "source": "video"})
+        self.assertEqual(fo.resolve_video_time(got["tags"])[0], dt.datetime(2023, 11, 3, 8, 36, 5))
+        self.assertTrue(os.path.isfile(mov))
 
-        self.assertEqual(exact, [])
-        saved_data, camera_data = library.read_sidecar(edited.sidecar), library.read_sidecar(original.sidecar)
-        self.assertEqual(saved_data["copied_from"], camera_data["id"])
-        self.assertNotIn("copied_from", camera_data)
-        self.assertEqual((saved_data["tags"], camera_data["tags"]), (["laos"], ["laos"]))
+    @unittest.skipUnless(FFMPEG and FFPROBE, "needs ffmpeg and ffprobe on PATH")
+    def test_conversion_uses_a_compatible_secondary_audio_track(self):
+        src = os.path.join(self.tmp.name, "camera.mov")
+        out = os.path.join(self.tmp.name, "camera.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i",
+                        "testsrc=size=64x48:rate=10:duration=1",
+                        "-f", "lavfi", "-i", "sine=duration=1:frequency=440",
+                        "-f", "lavfi", "-i", "sine=duration=1:frequency=880",
+                        "-map", "0:v", "-map", "1:a", "-map", "2:a",
+                        "-c:v", "mjpeg", "-c:a:0", "pcm_s16le", "-c:a:1", "aac", src], check=True)
+        found = fo.probe_video(src, FFPROBE)
+        self.assertEqual((found["acodec"], found["audio_stream"]), ("aac", 2))
+        command = video_convert.command(FFMPEG, src, out, found)
+        self.assertEqual([command[i + 1] for i, arg in enumerate(command) if arg == "-map"],
+                         ["0:v:0", "0:2"])
+
+        video_convert.convert(src, out, FFMPEG, FFPROBE)
+
+        got = fo.probe_video(out, FFPROBE)
+        self.assertEqual((got["vcodec"], got["acodec"]), ("h264", "aac"))
+        streams = json.loads(subprocess.run(
+            [FFPROBE, "-v", "error", "-show_streams", "-of", "json", out],
+            capture_output=True, text=True, check=True).stdout)["streams"]
+        self.assertEqual(sum(s["codec_type"] == "audio" for s in streams), 1)
 
 
 if __name__ == "__main__":

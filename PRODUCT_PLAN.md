@@ -1,7 +1,7 @@
 # Standalone product plan
 
-Status: implementation plan, revised 22 December 2026. The one-off local metadata/config migration
-is complete, including single-root configuration and the MediaMongoose application-data location.
+Status: implementation plan, revised 22 December 2026. Single-root configuration and the
+MediaMongoose application-data location are implemented.
 The Preview view/delete/Undo boundary and strict Standard onboarding are implemented.
 Shared Import foundations, transactional import jobs and the Standard grid Import workflow are
 implemented. The desktop launcher and Windows standalone preview are implemented and validated.
@@ -10,8 +10,7 @@ Native macOS packaging is configured; native execution, signing and notarization
 ## 1. Product contract
 
 Keep the existing Python backend and browser UI. This does not need a frontend rewrite,
-an Electron shell or a database-backed photo library. There is only one existing installation;
-its migration is a standalone one-off, not a feature or permanent compatibility layer.
+an Electron shell or a database-backed photo library.
 
 Confirmed scope:
 
@@ -31,22 +30,21 @@ Confirmed scope:
 "Global collection" means one managed library root containing `Media` and `Collections` directories,
 not one of the curated collections stored as lists of IDs. There is no multi-root configuration.
 
-## 2. Current implementation: reuse and gaps
+## 2. Current implementation and remaining limits
 
-| Area | Evidence | Required change |
+| Area | Evidence | Current behavior / remaining limits |
 | --- | --- | --- |
 | Arbitrary-folder startup | [config.py](./config.py), [server.py](./server.py) | Implemented Preview restrictions, isolated caches and same-folder instance reuse. |
-| First-run configuration | [config.py](./config.py) | Replace the roots array and independently configured collections path with one library root. Add strict layout validation and interactive onboarding. |
-| UI/API policy | [application.py](./application.py), [server.py](./server.py), [static/app.js](./static/app.js), [static/single.js](./static/single.js) | Infer Preview from its launch context. Toolbar visibility alone will not block shortcuts or direct API requests. |
-| Metadata UI | [application.py](./application.py), [static/panel.js](./static/panel.js) | The editor exposes almost every sidecar field and suggests discovered legacy fields. Introduce curated fields and separate provenance/technical details. |
-| Date parsing | [media_metadata.py](./media_metadata.py) | Reuse offset-preserving EXIF/video parsing and capture-local clock helpers. |
-| Date evidence reconciliation | [normalize_dates.py](./normalize_dates.py), [iphoto/plan.py](./iphoto/plan.py) | Cleanup has stronger reconciliation rules than import planning. Share evidence handling without treating the cleanup script as the import service. |
-| Import preparation | [iphoto/plan.py](./iphoto/plan.py), [iphoto/copy_plan.py](./iphoto/copy_plan.py) | Reuse scanning, hashing, probes and conversion validation. Existing naming uses the original stem, not the global collection's timestamp + ID convention. |
-| Duplicate metadata merge | [import_saved.py](./import_saved.py) | `sync_pair` unions tags and fills selected empty fields. It is not a general existing/incoming-preference merge engine. Historical global merge tooling is not present. |
-| Duplicate references | [iphoto/plan.py](./iphoto/plan.py) | Existing reference matching can skip identical bytes or known converted/trimmed originals. It does not merge metadata into the global collection. Trimmed originals need a stricter product policy. |
-| Video conversion | [iphoto/video_convert.py](./iphoto/video_convert.py), [media.py](./media.py), [programs.py](./programs.py) | Reuse playable checks, conversion and validation. Unify executable discovery: the import converter currently depends on PATH, whereas the viewer also searches macOS locations. |
-| Stable identity and publication | [library.py](./library.py), [collection_store.py](./collection_store.py), [application.py](./application.py) | Preserve sidecar IDs and ID-based memberships. Reuse mutation coordination and checked publication patterns, adding durable import recovery. |
-| Distribution | [requirements.txt](./requirements.txt), [repo_modules.py](./repo_modules.py), [CI](./.github/workflows/mediaview.yml) | Produce a standalone directory with a double-click executable/app; leave FFmpeg installation external for version one. Add the launcher after the functional work. |
+| First-run configuration | [config.py](./config.py), [library_layout.py](./library_layout.py), [static/setup.js](./static/setup.js) | One root with Media/Collections children, read-only validation, explicit confirmation and atomic config creation. Existing-config errors use recovery, not reset. |
+| UI/API policy | [application.py](./application.py), [server.py](./server.py), [static/app.js](./static/app.js), [static/single.js](./static/single.js) | Preview is derived from launch context. Application workflows, HTTP requests, action handlers and controls enforce its restricted capabilities. |
+| Metadata UI | [application.py](./application.py), [static/panel.js](./static/panel.js) | Camera stays in default read-only details. All metadata expands the same read-only view in both modes, retaining default fields and adding technical/saved values. Standard editing is a separate action; Save/Cancel preserve the checkbox. |
+| Date parsing | [media_metadata.py](./media_metadata.py) | Shared offset-preserving EXIF/video parsing and capture-local clock helpers. |
+| Date evidence reconciliation | [capture_dates.py](./capture_dates.py), [normalize_dates.py](./normalize_dates.py) | Cleanup and managed Import share pure evidence decisions, with fresh-import and existing-date protections distinguished. The original-time preset also checks provider agreement. |
+| Duplicate metadata merge | [import_metadata.py](./import_metadata.py), [import_service.py](./import_service.py) | One batch preference fills missing values, resolves scalar conflicts, unions tags/people and preserves canonical IDs/history/provenance. Incompatible custom structures require review. |
+| Duplicate verification | [import_metadata.py](./import_metadata.py), [import_service.py](./import_service.py) | Exact matches require full current digests; whole-video conversions need evidence bound to current output. Trims and originals stay distinct; uncertain/cloud-only destination matches require review. |
+| Video conversion | [iphoto/video_convert.py](./iphoto/video_convert.py), [media.py](./media.py), [programs.py](./programs.py) | Shared executable discovery and checked conversion. Managed Import adds HDR/extra-track/archive review guards. FFmpeg/Hugin remain external; HEVC browser fallback remains available. |
+| Stable identity and publication | [library.py](./library.py), [collection_store.py](./collection_store.py), [import_service.py](./import_service.py) | Established IDs and memberships survive paired commits/relocations. Jobs, before-images, pending transactions and destination ownership provide explicit cancellation/restart recovery. |
+| Distribution | [launcher.py](./launcher.py), [build_app.py](./build_app.py), [packaging CI](./.github/workflows/package.yml) | Branded native launcher and pinned standalone build process exist. Windows frozen/native checks passed; native macOS validation and public-release signing/notarization remain gates. |
 
 Important: the existing date editor adapts to unstructured folders; not every edit inherently
 requires year/month folders. Preview's narrower behavior is an intentional product restriction,
@@ -69,7 +67,7 @@ not just a fix to filename detection.
 - Hide collection workflows in Preview but preserve existing folder-specific collection files.
   Do not remove them as part of this transition or cache cleanup.
 - Import is unavailable in Preview, including direct API calls. Opening Standard separately from
-  the eventual launcher does not give a Preview server access to the Standard library.
+  the launcher does not give a Preview server access to the Standard library.
   Import is available only in Standard with a managed library root.
 - Allow derived thumbnail/playback caches; "Preview" does not mean read-only because deletion
   is explicitly permitted. Opening cloud media can still download it, with current warnings.
@@ -122,13 +120,11 @@ Use `root`, an absolute path string. Remove `roots`, root display-name configura
 
 The directory names are `Media` and `Collections` on both platforms, including case-sensitive
 macOS volumes. Index only `Media`, not the containing root; derive the collection location.
-Configuration/caches remain outside the library, now under `%LOCALAPPDATA%\MediaMongoose` or
-`~/Library/Application Support/MediaMongoose`. The sole existing user has manually relocated
-the application-data directory; no automatic old-directory search/migration is needed.
+Configuration/caches remain outside the library under `%LOCALAPPDATA%\MediaMongoose` or
+`~/Library/Application Support/MediaMongoose`.
 
 An unavailable configured library must fail explicitly, not create replacement folders at an
-unintended mount point. Existing legacy configurations are handled by the one-off migration,
-not a multi-root compatibility feature.
+unintended mount point. Existing configurations are not automatically rewritten.
 
 ## 4. Grid Import
 
@@ -172,8 +168,7 @@ the index mutation lock, then revalidate snapshots and hold the existing mutatio
 for short commits. Add cross-process destination ownership so two Standard instances cannot publish
 the same import concurrently. External file/sidecar edits must invalidate stale commits.
 
-Do not invoke the historical preparation CLI as an opaque subprocess from an HTTP request.
-Extract reusable operations while keeping those standalone tools usable.
+Keep planning, metadata merge and conversion as reusable operations within the service.
 
 ### Managed destination and identity
 
@@ -220,8 +215,7 @@ Share the evidence model behind the recent timestamp fixes, not just its date pa
 
 The shared [capture-date policy](capture_dates.py) now contains the cleanup reconciliation rules,
 and cleanup keeps a thin media-reading adapter. Fresh-import fallback policy remains distinct from
-conservative cleanup of existing metadata. The historical preparation resolver keeps its existing
-compatibility behavior and must not be used as an opaque managed-Import service.
+conservative cleanup of existing metadata.
 
 If duplicate merges propose new capture dates, collect them into one batch summary before applying
 them. Offer one decision for all eligible managed relocations: apply resolved dates/paths, or retain
@@ -282,20 +276,23 @@ Per-item failures should not be disguised as an entirely successful batch.
 Import recovery is separate from the current in-memory deletion Undo. Do not promise full-batch
 Import Undo without implementing durable reversal of both new copies and duplicate metadata merges.
 
-## 5. Metadata proposal
+## 5. Metadata contract and display
 
-Separate the default editor, read-only identity and expandable provenance. Optional values need not
-be serialized as empty strings/arrays just to make a field visible.
+Visibility and editing are separate. Default details are read-only; All metadata adds technical and
+saved values while retaining the default details. Standard's Edit metadata action enters the editor;
+Save/Cancel return to read-only without changing expansion. Preview never enters editing.
+Optional values need not be serialized as empty strings/arrays just to make a field visible.
 
 | Group | Fields | UI/ownership |
 | --- | --- | --- |
-| Primary description | `title`, `description`, `place`, `location` | Default editable fields in Standard; read-only in Preview. `place` is human-readable text; `location` holds validated coordinates. |
+| Primary description | `title`, `description`, `place`, `location` | Read-only summary in both modes; editable through Standard's separate editor. `place` is human-readable text; `location` holds validated coordinates. |
 | Useful optional description | `tags`, `people`, `event` | Keep supported, without forcing empty fields onto every item. |
-| Identity and capture | `id`, `type`, `file`, `date_taken` | Display by default, read-only in generic editing. Date changes use the dedicated action. |
-| Provenance | `import_info` | Expandable, read-only import records. Present in the default field model, not as a large JSON editor. |
+| Identity and capture | `id`, `type`, `file`, `date_taken` | File/Taken appear in summary and expanded views; ID/type and raw saved fields are available in All metadata. Identity/capture fields are locked in generic editing; date changes use the dedicated action. |
+| Embedded camera/details | Camera, lens, dimensions, exposure, aperture, ISO, focal length | Camera appears by default; technical fields appear in All metadata, read-only. Reading already-local images does not save metadata or hydrate cloud originals. |
+| Provenance | `import_info` | Read-only structured records under All metadata; locked when shown in the editor. |
 | Date provenance | `date_source`, `date_timezone_source`, `date_history` | Read-only technical/date details. `date_history` already exists; evolve it compatibly rather than introduce a competing history field. |
 | Transformations | `rotation`, `converted_from`, `trimmed_from`, `panorama_from` | Preserve and expose under technical details. These affect behavior/identity and are not noise. |
-| Compatibility | Existing custom fields; internal schema version | Preserve unknown values. Offer Advanced access; stop promoting arbitrary legacy keys into the default field picker. |
+| Compatibility | Existing custom fields; `metadata_version` | Custom fields remain under All metadata and, where unlocked, the editor; schema version stays locked. Default suggestions are curated; existing field names remain discoverable for custom editing. |
 
 Example new import record:
 
@@ -322,35 +319,6 @@ Retain `converted_from`/`trimmed_from` initially because current deduplication a
 them. The original source digest in `import_info` complements these relationships; it does not
 justify deleting them.
 
-### One-off local migration: first implementation step
-
-1. Finalize the schema against an inventory of the only existing installation. Update affected
-   readers/writers for the new provenance; no general-purpose legacy migration UI or permanent
-   multi-root configuration compatibility is required.
-2. Use a standalone one-off script outside the shipped product. Dry-run, test on scratch copies,
-   back up exact JSON bytes and retain a recovery manifest before applying local sidecar/config
-   updates. This operation must not move/rename media, change capture dates or recalculate IDs.
-3. The user has already moved year/month media into `Media`, placed `Collections` beside it under
-   the library root and renamed the application-data directory to `MediaMongoose`. Verify these
-   paths, update the active config to `root`, remove `collections_dir`, and update the code's
-   default app-data path. Do not repeat their directory moves.
-4. Map known `source_paths`, `camera_roll_*` and `iphoto` provenance into `import_info`, preserving
-   original IDs, paths and useful capture evidence. Distinguish provider identity from canonical ID.
-5. Handle `previous_names` by meaning: a date-driven rename belongs in the existing date history;
-   an actual import source belongs in `import_info`. Do not invent an import event for every rename.
-   Preserve unmappable legacy data until a lossless mapping/archive has been verified.
-6. Do not fabricate full paths, import dates or timezone offsets for historical data. Keep partial
-   names explicitly historical and omit unknown event dates.
-7. Preserve existing `date_history` entries and append compatible richer records with prior/new
-   capture values, source, reason and operation time when an import actually changes a date.
-   Conflicting rejected date evidence belongs in source provenance/review output, not fake edits.
-8. Verify IDs, capture dates, media paths/modified times and collection membership are unchanged,
-   location/place meaning is preserved and a second migration proposes no further changes.
-   Remove mapped legacy keys only after affected consumers are updated; preserve unknown fields.
-
-Retain the one-off script, report and backups for this installation, not as a product migration
-feature. New installations start directly with the new schema/layout.
-
 ## 6. Packaging and installation
 
 ### Recommended initial delivery
@@ -364,7 +332,7 @@ from a Python terminal.
 - No user Git checkout, Python installation, pip step or Node.js runtime.
 - Package backend modules, static assets, HEIF/Pillow native dependencies, Cocoa bindings where
   needed and reverse-geocoding data. Eliminate checkout-relative import assumptions or explicitly
-  package them; do not break independent Apple Photos/preparation scripts.
+  package them; keep the independent Apple Photos exporter usable.
 - Add application version/build metadata and reproducible, platform-appropriate dependency locks.
   Keep a supported source/developer workflow. Do not add a frontend build just for distribution.
 - Last functional milestone: a minimal native launcher window with Start Standard, Preview folder,
@@ -379,7 +347,7 @@ from a Python terminal.
   appropriate to privileged folder-selection/import/setup endpoints; never expose a general-purpose
   filesystem browser or unrestricted native-dialog endpoint.
 - Use `%LOCALAPPDATA%\\MediaMongoose` and macOS
-  `~/Library/Application Support/MediaMongoose`; existing local relocation is user-managed.
+  `~/Library/Application Support/MediaMongoose`.
 
 ### Dependencies
 
@@ -415,10 +383,9 @@ Full installers and automatic updating are later work.
 
 | Milestone | Work and dependencies | Exit criteria |
 | --- | --- | --- |
-| 0. One-off local migration (complete) | Local sidecars/config migrated; one root with Media/Collections; default app-data name changed. Directory moves were user-managed. | Exact backups/journal retained; stable existing IDs/dates/memberships; idempotent migration; migrated schema and root layout covered by integration checks. |
 | 1. Preview boundary (complete) | Derived capabilities, application/HTTP enforcement, read-only metadata inspection, toolbar/shortcut changes; legacy folder collections preserved. | Preview viewing/delete/Undo and forbidden-operation regressions pass, including no Import access or sidecar creation; affected Standard workflows pass. |
 | 2. Standard onboarding (complete) | Setup state/UI, strict empty-or-conforming layout validation, atomic exclusive config creation and unavailable-root recovery. | Mixed folders rejected with import guidance; valid libraries accepted; cancel/check changes nothing; confirmation rejects stale validation; second launch does not rewrite config. |
-| 3. Shared import foundations (complete) | Shared pure capture evidence, version-one metadata/source records, batch merge/date policy, managed naming and full-digest/output-bound conversion decisions. Default editable fields are curated; existing custom fields remain accessible. | Focused regressions cover offset/tolerance boundaries, manual dates, conflicting provenance, both preferences, replay and identities; generated-file integration passes layout/index/collection checks; preparation tools still work. |
+| 3. Shared import foundations (complete) | Shared pure capture evidence, version-one metadata/source records, batch merge/date policy, managed naming and full-digest/output-bound conversion decisions. Default editable fields are curated; existing custom fields remain accessible. | Focused regressions cover offset/tolerance boundaries, manual dates, conflicting provenance, both preferences, replay and identities; generated-file integration passes layout/index/collection checks. |
 | 4. Transactional import service (complete) | Read-only preflight, date/hash planning, checked copy/conversion, per-item paired commits, OS-backed destination ownership and durable recovery records outside caches. Risky HDR/extra-track/archive conversions require review. | Generated-media API/service tests verify sources, canonical IDs, duplicates, paired publication/rollback, cancellation, external edits and partial/committed restart recovery. |
 | 5. Grid Import UX (complete) | Standard-only source prompt, copy/download preflight, one batch preference/date choice, progress/issues, cancel/resume/reconnect and scoped refresh. | Empty-grid and duplicate batches use one preference prompt; closing/reopening and lost responses do not repeat submissions; late refresh does not override navigation. |
 | 6. Launcher and standalone preview (Windows validated; Mac release gates pending) | Native Tk window with independent status/start/open/stop controls, OS-backed single-launcher ownership and authenticated focus activation. Pinned native PyInstaller builds include browser/native resources, licenses, ZIPs/checksums and smoke reports. FFmpeg/Hugin remain external. | Windows frozen executable and native window validated without using the real library; source lifecycle and frozen checks cover simultaneous viewers, activation, HEIF/geocoding and graceful stop. macOS arm64 workflow exists but must run natively; Developer ID/notarization and signed public releases are not complete. |
@@ -463,7 +430,6 @@ and macOS CI suites:
 
 ```text
 python -m unittest test_media_metadata test_library test_library_layout test_collection_store test_server test_imports test_import_foundations test_import_service test_launcher test_rotate test_recycle test_platform
-python -m unittest discover -s iphoto -p test_plan.py
 node --experimental-vm-modules --test frontend.test.cjs
 ```
 
@@ -475,8 +441,8 @@ do not establish parity.
 ## 9. Decisions and remaining detail
 
 Confirmed: no persisted product-mode toggle; one `root` containing `Media`/`Collections`; no Preview
-Import; strict library initialization; originals stay only at the source; one-off local migration
-first; external FFmpeg; Windows x64/macOS arm64 standalone directory releases; launcher last.
+Import; strict library initialization; originals stay only at the source; external FFmpeg;
+Windows x64/macOS arm64 standalone directory releases; launcher last.
 
 Managed relocations use one batch decision, not a decision for each file. Manual dates remain
 protected and unresolved items are reported/skipped without interrupting the rest of the batch.

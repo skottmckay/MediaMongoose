@@ -1,0 +1,416 @@
+# Developing MediaMongoose
+
+[User guide](README.md) | [Install/run from source](INSTALL.md) | [Agent instructions](AGENTS.md)
+
+This document describes implementation contracts, validation, packaging and maintenance.
+The [product plan](PRODUCT_PLAN.md) records the design and remaining release gates.
+
+## Architecture
+
+MediaMongoose is a local Python HTTP server with a static JavaScript UI opened in the user's browser.
+There is no frontend dependency installation or build step.
+
+| Component | Responsibility |
+| --- | --- |
+| `launcher.py`, `launcher_runtime.py` | Native Tk/ttk window, splash/logo, owned Standard/Preview lifecycle, OS-backed single-launcher lock and authenticated loopback focus activation |
+| `server.py` | Loopback HTTP routing, media ranges/static files, startup and setup/recovery states; terminal entry |
+| `config.py`, `library_layout.py` | Single-root configuration, empty/conforming-library validation and exclusive atomic config publication |
+| `application.py` | Workflows, capabilities, Undo and mutation coordination |
+| `library.py`, `collection_store.py` | Date-sorted index, metadata pairing, stable-ID resolution and curated collection membership |
+| `capture_dates.py`, `media_metadata.py` | Pure capture-evidence decisions and shared EXIF/GPS/video parsing/probing |
+| `import_metadata.py`, `import_service.py` | Pure metadata/naming/identity contracts and persistent import planning/execution/recovery |
+| `media.py`, `rotate.py`, `trim.py`, `panorama.py` | Derived display/playback copies and checked media operations |
+| `recycle.py`, `macos.py`, `shellthumb.py`, `programs.py` | Native Trash/locality/thumbnail adapters and external-program discovery |
+| `repo_modules.py` | Bridge to bare `photo_id`/`video_convert` imports under `iphoto`; keep the complete checkout for source runs |
+| `static/` | Grid/single/collection views, capability-aware actions, setup and Import progress, stale-response-safe navigation/details |
+
+### Modes and lifecycle
+
+There is no persisted product-mode toggle. Standard uses one configured root; Preview is derived
+from the arbitrary-folder launch context. Capabilities are enforced before side effects in application
+workflows, with HTTP restrictions as an additional boundary. Controls, shortcuts and action handlers
+use server-supplied capabilities; hiding a button is not authorization.
+
+Preview permits viewing, read-only inspection, deletion/deletion Undo and Rescan. It does not create
+metadata/IDs or edit existing folder collections. Standard-only workflows must stay inaccessible
+through direct Preview API requests.
+
+The launcher's OS file lock is per user; a second launch authenticates to an ephemeral loopback
+activation listener and focuses the owner. It does not start servers or load another config.
+Each owned viewer can stop independently. A terminal-started listener is never adopted/killed.
+Shutdown rejects new HTTP work, ends idle/media responses, waits for owned handlers/scans/imports
+and conversions to reach safe closure, then releases resources. Browser-tab closure is not shutdown.
+
+The server binds `127.0.0.1`, validates Host headers and requires `X-Viewer: 1` for changes.
+Setup and Import additionally check browser origin and session tokens. This is not a hosted
+multi-user service and must not be exposed with port forwarding.
+
+## Storage and caches
+
+Settings and defaults are described in [INSTALL.md](INSTALL.md#settings-and-data-locations).
+
+```text
+<root>\
+  Media\
+    YYYY\MM\YYYYMMDD-HHMMSS.<id>.<lowercase extension>
+    YYYY\MM\YYYYMMDD-HHMMSS.<id>.json
+  Collections\
+    <collection>.json
+
+<config directory>\
+  config.json
+  index_cache.json
+  cache\
+  imports\
+  logs\
+```
+
+Only `Media` is indexed. Sidecars, collection JSON and unfinished job/recovery records are user data,
+not caches. Do not change canonical IDs on moves, transforms or metadata cleanup.
+Configuration `app_dir` is derived from the config location, not a JSON setting.
+
+First-run adoption validates year/month directories, ID/timestamp names, matching metadata/dates,
+collection JSON, and recognized referenced track archives. It reports missing collection references
+without pruning them. Existing config loads do not run automatic migrations or rewrite its paths.
+Do not create a replacement library when a configured removable/cloud drive is unavailable.
+
+Conversion cache budgeting covers `cache\heic` (full-size display JPEGs) and `cache\video`
+(playback MP4s) together. The default is 1024 MiB. Persistent last-use metadata drives LRU eviction;
+hits update recency and active conversions/responses are protected. Oversized display images are
+removed after their response; an oversized video can survive playback/range requests until another
+conversion needs space, shutdown or the next startup. Temporary over-budget use is possible.
+Thumbnails, index/config, originals, collections and import recovery records are excluded.
+
+Preview caches use `<app dir>\folder_cache\<path tag>`. Historical data under
+`folders\<tag>\collections` is preserved, not displayed or edited. Clean only the selected folder cache:
+
+```powershell
+python server.py --folder "C:\Photos\Test copy" --clean-cache
+```
+
+This also removes its old `index_folder_<tag>.json`, if present, but not collections or the main cache.
+Never use whole-app-directory deletion as cache cleanup.
+
+## Metadata and identity
+
+Every managed item has a matching JSON sidecar. Arbitrary Preview sources need not have one.
+Pair source sidecars unambiguously; a shared stem may require `<full media filename>.json`.
+Managed output uses the strict timestamp/ID pair; do not append collision suffixes or invent IDs
+to bypass a conflict. Preserve `.jpeg` versus `.jpg`, lowercasing only the extension.
+
+```json
+{
+  "metadata_version": 1,
+  "id": "0123456789abcdef",
+  "type": "image",
+  "file": "20170115-092836.0123456789abcdef.jpg",
+  "title": "A view",
+  "date_taken": "2017-01-15T09:28:36+09:00",
+  "date_source": "exif",
+  "import_info": [
+    {
+      "source": "filesystem",
+      "original_filename": "E:\\Camera\\IMG_1234.JPG",
+      "import_date": "2026-12-22T03:00:00Z",
+      "sha256": "<full original-file SHA-256>"
+    }
+  ]
+}
+```
+
+An established source ID takes precedence. A new bare item gets the first 16 hex characters of
+the stored media's full SHA-256; a converted bare input uses verified output bytes and retains
+its original digest as provenance. Legacy numeric Flickr IDs remain valid. IDs are stable identity,
+not proof that current bytes still match a pre-edit digest.
+
+`import_info` aggregates source paths, event times and bounded provider metadata. Apple Photos
+evidence lives in records with `source: "iphoto"` and provider `metadata`. Legacy source adapters
+preserve known top-level provenance inside records instead of recreating `source_paths`,
+`previous_names`, `iphoto` or `camera_roll_*` fields in new managed output. Never fabricate
+historical full paths, import dates or offsets. `date_history` retains real corrections; retained
+or rejected dates do not acquire fake correction events.
+
+Keep technical fields such as `rotation`, `converted_from`, `trimmed_from` and `panorama_from`.
+They affect behavior and lineage. Existing unknown/custom values remain available; curated
+suggestions do not authorize deleting other metadata.
+
+### Display and editing
+
+All metadata is a read-only expansion in both modes, retaining the default File/Taken/title/location
+information. Camera appears by default; lens, dimensions, exposure, aperture, ISO and focal length
+are technical details. Already-local photo information can be probed without saving metadata or
+hydrating an original. Standard's Edit metadata enters a separate state; Save/Cancel return to
+read-only and preserve expansion. Failed saves retain the draft; navigation invalidates stale
+edit sessions and drops drafts. Identity, dates/history and provenance stay locked in generic editing.
+
+Place is free text; location is a complete validated numeric `{lat, lon, source}` object. Details
+prefers saved place, then an offline city/state/country lookup, then coordinates. Saving coordinates
+fills a missing place without replacing an existing name. Legacy invalid locations can normalize to
+place text without overwriting an existing place.
+
+### Capture dates
+
+`capture_dates.py` separates pure decisions from cleanup/import media access:
+
+- Known EXIF `OffsetTimeOriginal` and offset-bearing QuickTime capture values are retained.
+- A timezone-free value remains an unknown local clock, never an assumed UTC instant.
+  Explicit UTC filename/mtime sources remain UTC until justified capture-zone evidence exists.
+- Display, ordering, grouping and managed names use the capture-local clock, not host/browser TZ.
+- Manual dates are authoritative. Existing legacy differences greater than 48 hours are preserved
+  and flagged; that heuristic is not proof of a manual correction.
+- Evidence-qualified differences **under five minutes** use precedence. Exactly five minutes
+  remains a conflict; the tolerance is not permission to discard disagreeing timezone evidence.
+- Agreeing offset-bearing QuickTime/Apple Photos capture instants can override later
+  export/conversion container creation dates; ignored container evidence is recorded.
+- Conflicting provider records require review. GPS alone does not establish a timezone.
+  Fresh filename/folder/mtime fallbacks are suggestions, not silently authoritative capture dates.
+
+Standard date correction uses paired moves and collision checks, preserves IDs/memberships/embedded
+metadata/media mtimes, records prior date/source/path in `date_history`, and supports session Undo.
+Version-one records do not extend `previous_names`; legacy records can. The underlying correction
+helper retains conservative legacy filename/folder rules for maintenance, not Preview editing.
+
+## Managed Import
+
+See the [user workflow](README.md#import-photos-and-videos) and
+[agent import skill](.github/skills/prepare-mediaview-import/SKILL.md).
+
+### Contracts
+
+- Preflight walks directory information without reading original contents. Reject overlap with
+  managed/app-data directories and linked entries; account for unsupported files.
+- Source media/metadata remain unchanged. Cloud-source reads need explicit approval.
+  Possible duplicates requiring online-only destination originals are reported, not hydrated.
+- Plan with the shared date/naming/schema contracts; compare full current digests. Size narrows
+  candidates but short IDs, filenames, capture timestamps and locations are not duplicate proof.
+- Whole-video conversion matches need evidence binding original digest to verified current output.
+  `converted_from` alone is not proof. Trims and complete originals stay distinct.
+- One `MergePolicy` applies per batch. Scalar preference affects conflicting populated values only;
+  zero/false are values. Tags/people use stable union and coordinates stay a complete object.
+  Incompatible custom structures require review. Retain canonical IDs/transformations.
+- Freeze/persist the UTC import event time. Merge provenance/history idempotently on replay.
+- The batch date-relocation opt-in is separate from scalar preference; protect existing manual dates.
+  Publish matching media/metadata destinations, never just a sidecar date.
+- Preserve curated membership. Import neither automatically adds to the current collection nor
+  restores historical albums/deleted members.
+- Resolve dates/hash originals before conversion. Reuse checked codecs/duration/date/location/full
+  decode validation. Conversions risking HDR loss, extra tracks or broken archive references require review.
+
+### Jobs, publication and recovery
+
+Jobs live in `<app_dir>\imports`, outside disposable conversion caches. Per-row records, target
+snapshots, before-images, commit records and pending transactions are recovery data. Do expensive
+probing/conversion outside the index mutation lock, and revalidate source/target evidence before
+short filesystem/index commits.
+
+Media/metadata pair publication is not a single atomic filesystem operation. Use no-overwrite
+ownership checks, persist intent and before-images, verify full copied digests/output metadata,
+then acknowledge the committed row. On restart, verify committed pairs or roll back unfinished
+pairs before resuming. Uncertain ownership/external edits stop recovery rather than overwrite data.
+Do not remove an unfinished job or destination-ownership record to work around a conflict.
+
+One OS-backed writer lock coordinates the destination per computer/user, including different configs.
+Recover through the owning config if its unfinished record is reported. This is not distributed
+coordination across cloud clients/computers.
+
+Cancellation keeps completed commits and stops at safe boundaries; it is not full-batch Undo.
+Graceful shutdown retains recoverable jobs. Completed rows and event time are reused on resume.
+Refresh failures must not trigger repeat writes or override later user navigation.
+
+### HTTP API
+
+| Method/path | Purpose |
+| --- | --- |
+| `GET /api/import` | Discover latest/recoverable job and current session token |
+| `POST /api/import` | Start source preflight using `source` and token |
+| `GET /api/import/<id>` | Progress, counts, issues, first duplicate and batch-date summary |
+| `POST /api/import/<id>/continue` | Confirm copying/download approval, or batch preference/date policy |
+| `POST /api/import/<id>/cancel` | Cancel at a safe boundary |
+| `POST /api/import/<id>/resume` | Recover and resume an interrupted job |
+
+Clients use `X-Viewer: 1`, same-origin/token checks and the returned job ID. Preview cannot access
+Standard Import jobs. The UI reconnects by reading status, not repeating a potentially committed write.
+
+## Media-operation contracts
+
+### Playback and rotation
+
+Playable MP4/MOV/M4V H.264/HEVC inputs are served directly when the browser supports them; compatible
+AAC/MP3 audio selection avoids unnecessary conversion for optional Apple APAC tracks. Cached playback
+fallback is H.264/AAC. A failed/stuck HEVC decoder gets one converted retry after the watchdog.
+
+JPEG rotation changes EXIF orientation without recompressing pixels; PNG without EXIF is losslessly
+resaved. HEIC/GIF/PNG-with-EXIF and unsupported/online cases use metadata rotation.
+MOV/MP4/M4V rotation remuxes all tracks without re-encoding and verifies packet hashes, codecs,
+duration, capture metadata and camera tags before replacement. Existing IDs/memberships survive.
+Rotation has no Undo step and rewritten originals get a new mtime. Frozen Windows tool subprocesses
+must not spawn console windows.
+
+### Trim
+
+Stream copy uses a preceding key frame no more than `trim.MAX_EARLY` (2 seconds) before the request.
+Other formats/no suitable key frame/failed copy checks re-encode to `<stem>.mp4`; collisions are refused.
+HEVC re-encoding retains 10-bit HDR; other video uses H.264. Only selected video/audio tracks are
+retained; extra tracks and some Dolby Vision metadata can be dropped. This differs from managed
+Import's conservative conversion-review guards.
+
+`trimmed_from: {file, sha256, start, end}` records the first original and actual retained range;
+re-trims count from that original. Verified publication moves the original to native Trash.
+Failure attempts recovery and explicitly reports any retained output needing manual intervention.
+Undo restores the original and its metadata while preserving later unrelated edits.
+
+### Panorama
+
+Sort inputs by capture clock; each adjacent gap must be at most 60 seconds, with no total-span cap.
+Use the primary MPO image; reject animated inputs. Hugin matches/aligns/blends lossless oriented TIFFs
+with lens EXIF in configured scratch storage. Missing tools, disconnected/partial stitches and
+unusable scratch locations are explicit errors.
+
+Keep originals unchanged. The new JPEG/sidecar use the first photo's chosen date, including manual
+corrections and known offsets; verify EXIF/sidecar agreement before no-overwrite publication.
+Merge tags/people, join distinct titles/descriptions and retain first non-empty descriptive values.
+`panorama_from` retains complete input metadata; input-specific dates/provenance do not become the
+new panorama's own history. Publish the result to the current collection when applicable.
+Panorama creation does not create an Undo entry.
+
+### Collections, deletion and Undo
+
+Membership uses IDs, not paths. Maintain the reverse membership index; deletion removes membership
+only when the last indexed copy disappears. Undo restores memberships without overwriting later
+edits or recreating a deleted collection. Explicit missing-member cleanup requires a preview revision,
+available roots and backups under `Collections\_backups`; scan/startup never prune automatically.
+
+Media and metadata are trashed/restored as a pair where possible, with partial failures explicit.
+Windows restores using native `$I`/`$R` records from the operation. macOS retains the exact Foundation
+Trash URL, including provider/Finder fallback results; do not guess by basename. File/collection/date
+Undo is process-local, with up to 50 batches; restarting loses it.
+
+## Platform behavior and validation
+
+| Area | Contract / remaining native checks |
+| --- | --- |
+| Local paths | Native absolute paths, spaces/Unicode, case-sensitive directories and literal backslashes on macOS must work. No global separator replacement or assumed owner drive layout. |
+| Cloud indexing | Never hydrate originals during scans/background warming. Windows can read online-only small JSON metadata; macOS requires known-local metadata unless explicitly opening media. |
+| macOS locality | Foundation iCloud state, `SF_DATALESS` and provider xattrs fail closed when locality is unknown. Explicit open/export/deletion can request an original/paired metadata. |
+| Windows shell previews | Use shell thumbnails only for appropriate `RECALL_ON_DATA_ACCESS` placeholders. `RECALL_ON_OPEN` alone is not an online-only signal. |
+| Thumbnails | Browser requests reuse cache/safe shell previews, then may download originals; include offscreen prefetch in user warnings. Background callers do not download. |
+| Videos | Real FFmpeg fixtures validate portable behavior. Safari/device-specific HEVC/HDR and hardware decoder behavior need native browser checks. |
+| Trash/providers/volumes | Mocked adapters do not prove native Trash restoration or provider/removable-volume parity. Obtain approval before real tests with generated fixtures. |
+| macOS app release | Native arm64 bundle/dependencies/Finder permissions, signing/notarization and minimum OS need native release qualification. No Intel package. |
+
+Hugin installation is in [INSTALL.md](INSTALL.md#hugin-optional-panorama-creation). Discovery covers PATH,
+standard app bundles and the community Homebrew prefix; all eight tools are required. The tap is not
+an official installer and recipes can change. Diagnose native build failures against its current
+documentation.
+
+## Testing
+
+Install source dependencies as described in [INSTALL.md](INSTALL.md#run-from-source). Run the smallest
+relevant tests from the repository root:
+
+```text
+python -m unittest test_media_metadata test_library test_library_layout test_collection_store test_server test_imports test_import_foundations test_import_service test_launcher test_rotate test_recycle test_platform
+node --experimental-vm-modules --test frontend.test.cjs
+```
+
+CI runs Windows/macOS tests with FFmpeg/ffprobe. Mock native Trash/provider boundaries, not all internal
+collaborators. Prefer generated-media integration tests through config/service/HTTP contracts, pure
+decision tests for hard branches, and a small set of native/package checks.
+
+Use disposable generated/copied fixtures, an isolated config and non-synced scratch; never a real
+photo library or Recycle Bin. Windows example after choosing a writable non-synced scratch location:
+
+```powershell
+python server.py --config "D:\temp\MediaMongoose-check\config.json" --port 0 --no-browser
+```
+
+Agree on a writable native scratch location elsewhere; do not assume D: exists. Stop only owned
+servers. Do not stop a user's running viewer casually because its Undo state is lost.
+
+## Building standalone packages
+
+Follow the [package-mediamongoose skill](.github/skills/package-mediamongoose/SKILL.md) for complete
+new-machine Windows/macOS commands, resource pitfalls and cleanup. Build natively with standard
+CPython 3.13 or 3.14 plus Tcl/Tk, in a dedicated environment:
+
+```powershell
+python -m venv "D:\temp\MediaMongoose-build-env"
+& "D:\temp\MediaMongoose-build-env\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements-build.txt
+& "D:\temp\MediaMongoose-build-env\Scripts\python.exe" -m pip check
+& "D:\temp\MediaMongoose-build-env\Scripts\python.exe" build_app.py `
+  --dist-dir "D:\temp\MediaMongoose-release" --work-dir "D:\temp\MediaMongoose-build"
+```
+
+Examples assume an agreed non-synced scratch path; use native equivalents on macOS. Requirements and
+[constraints](constraints-build.txt) are pinned. The builder refuses mismatched versions, wrong
+architecture, nonempty work directories and existing outputs. Use new paths, not broad deletion.
+Do not manually assemble a basic PyInstaller command: native HEIF libraries, geocoding data/dynamic
+SciPy imports, Tcl/Tk ZIP resources, browser assets, `logo.png` and helper imports need collection.
+
+Outputs are a directory/app, versioned ZIP, SHA-256 checksum, dependency inventory and notices.
+No FFmpeg/Hugin, configs, media or jobs are bundled. Inventory records Python; separately pin/record
+its native Tcl/Tk version for repeatable release inputs. Do not claim byte-identical signed builds.
+
+Run the **frozen executable** against a new absolute report path:
+
+```powershell
+$report = "D:\temp\MediaMongoose-release\smoke-report.json"
+$exe = "D:\temp\MediaMongoose-release\MediaMongoose\MediaMongoose.exe"
+$process = Start-Process $exe -ArgumentList @("--smoke-test", "`"$report`"") -PassThru -Wait
+$result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+if ($process.ExitCode -ne 0 -or $result.success -ne $true -or $result.frozen -ne $true) {
+    throw "Frozen smoke test failed"
+}
+```
+
+On macOS use `MediaMongoose.app/Contents/MacOS/MediaMongoose --smoke-test <absolute report path>`.
+The isolated check covers single-instance activation, simultaneous viewers, setup/assets, logo,
+HEIF, offline geocoding and shutdown, without opening the real config/library. Also verify the actual
+ZIP checksum/current assets. macOS ZIP creation uses `ditto` to preserve `.app` structure/signatures.
+
+The manually triggered [package workflow](.github/workflows/package.yml) builds each target natively
+and uploads checked **unsigned development previews**. It does not publish trusted public releases.
+Native Mac Finder/Trash/provider/Safari/permissions checks, Developer ID/notarization and Windows
+public code signing remain release gates. Never bypass OS untrusted-software warnings.
+
+## Maintenance utilities
+
+These operations are not ordinary setup/import steps. Review a dry run, back up exact metadata and
+obtain approval for the specific data operation. Stop viewers before applying date cleanup.
+
+### Capture-date cleanup
+
+```powershell
+python normalize_dates.py --plan "D:\temp\dates.json"
+# --config PATH selects another config; --root PATH targets a copied media tree.
+python normalize_dates.py --plan "D:\temp\dates.json" --apply --backup-dir "D:\temp\date-backup"
+```
+
+Plans/backups must be new paths outside media roots and synced storage. Read only known-local
+media/metadata; no original bytes, config or collections are rewritten. Plan paired moves first.
+Preflight/recheck hashes, destinations and decisions before apply; keep byte backups/journal.
+Failures attempt rollback and retain explicit recovery errors. Bounded permission retries proceed
+only after verified rollback. Replan after changed data/partial recovery.
+
+`--refresh` reconsiders unresolved entries and saves the previous plan as `.before-refresh`;
+it does not apply changes or revisit protected/leave-as-is decisions. The shared capture rules above
+protect manual dates, large legacy differences and GPS-only unknown zones.
+
+### Location cleanup and thumbnail warming
+
+```powershell
+python normalize_locations.py
+python normalize_locations.py --apply --backup-dir "D:\temp\location-backup"
+python warm_thumbnails.py
+```
+
+Location cleanup reads existing metadata, not media. Only changed metadata is written with exact
+backups under `<root number>\<relative path>`; custom place names survive. Use `--config PATH`
+where needed and Rescan/reload details afterward. Thumbnail warming creates both grid sizes for
+local originals only and skips unsafe cloud reads; it can be stopped/repeated.
+
+## Apple Photos export
+
+The independent [Apple Photos exporter](iPhotoExport/README.md) can provide source files for managed
+Import. Preserve its tracked filenames and `.osxphotos_export.db`; never reorganize the tracked
+export or delete its database to fix duplicates. Import copies without changing that source.

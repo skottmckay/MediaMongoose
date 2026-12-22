@@ -1,0 +1,171 @@
+---
+name: package-mediamongoose
+description: Build or rebuild MediaMongoose standalone Windows x64 or macOS Apple Silicon app packages on a new machine, using pinned dependencies, isolated smoke checks, logo assets and native release gates.
+---
+
+# Package MediaMongoose
+
+Use this procedure for requests such as "recreate the binaries", "build the Windows app",
+"package the Mac app" or "create a standalone release". Run commands from the repository root.
+
+## Read first
+
+- [Agent instructions](../../../AGENTS.md): scratch/data safety and platform restrictions.
+- [Installation](../../../INSTALL.md): app/source/dependency requirements and data locations.
+- [Build documentation](../../../DEVELOPER.md#building-standalone-packages): developer commands and outputs.
+- [Builder](../../../build_app.py), [build requirements](../../../requirements-build.txt) and
+  [constraints](../../../constraints-build.txt): authoritative build logic and dependency versions.
+- [Packaging workflow](../../workflows/package.yml): native CI jobs and frozen smoke checks.
+- [Launcher](../../../launcher.py): version, startup splash, logo resource and smoke-report contract.
+
+Do not recreate the PyInstaller command/spec by hand. The builder includes native resources and
+third-party notices that a basic `pyinstaller launcher.py` invocation will miss.
+
+## Preconditions and scope
+
+1. Inspect the worktree and establish whether the user wants the current checkout or an identified
+   revision. Preserve uncommitted changes. Do not silently build an older commit or commit/push changes.
+2. Build each target **natively**:
+   - Windows x64: 64-bit AMD64 Windows and a matching native Python.
+   - macOS: Apple Silicon arm64 Python running natively, not an Intel/Rosetta interpreter.
+   - No Mac Intel release, Windows ARM release or cross-compilation is supported.
+3. Use standard CPython **3.13 or 3.14 with Tcl/Tk**, not free-threaded Python. Prefer the interpreter
+   used by the packaging workflow. Check the current builder before assuming supported versions.
+   If missing, report the prerequisite; obtain approval before installing system software.
+4. Choose a writable, non-synced scratch parent, such as `D:\temp` on Windows;
+   on a new machine agree on a suitable local path instead of assuming that drive exists.
+   Use fresh paths for the venv, work, distribution and smoke report. Never build inside a real library.
+5. Install only the committed build requirements into a new isolated venv. Do not use the global
+   environment, automatically upgrade dependencies, remove constraints or install a frontend toolchain.
+   If a pinned native wheel is unavailable, report the exact failure rather than guessing new pins.
+6. FFmpeg/ffprobe and Hugin remain **external**. Do not bundle, download or install them for packaging.
+   The frozen smoke test does not require either program.
+7. Leave previous deliverables intact. The builder refuses existing outputs/nonempty work directories;
+   choose fresh paths instead of broadly deleting directories to make a build succeed.
+
+## Windows example
+
+Replace the example scratch parent with the agreed non-synced location. Python 3.14 may replace
+3.13 when supported by the current builder; do not silently select some other installed Python.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$scratch = 'C:\Builds'
+$run = Join-Path $scratch ('mediamongoose-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+New-Item -ItemType Directory -Path $run | Out-Null
+$env:TEMP = $run
+$env:TMP = $run
+$venv = Join-Path $run 'venv'
+$dist = Join-Path $run 'dist'
+$work = Join-Path $run 'work'
+py -3.13 -m venv $venv
+if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed' }
+$python = Join-Path $venv 'Scripts\python.exe'
+& $python -c "import build_app, tkinter; assert build_app.native_target() == 'windows-x64'; print(tkinter.Tcl().eval('info patchlevel'))"
+if ($LASTEXITCODE -ne 0) { throw 'Native Python/Tcl prerequisites failed' }
+& $python -m pip install --only-binary=:all: -r requirements-build.txt
+if ($LASTEXITCODE -ne 0) { throw 'Pinned dependency installation failed' }
+& $python -m pip check
+if ($LASTEXITCODE -ne 0) { throw 'Dependency compatibility check failed' }
+& $python .\build_app.py --dist-dir $dist --work-dir $work
+if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
+```
+
+Test the **frozen executable**, not the source launcher:
+
+```powershell
+$report = Join-Path $dist 'smoke-report.json'
+$exe = Join-Path $dist 'MediaMongoose\MediaMongoose.exe'
+$process = Start-Process -FilePath $exe -ArgumentList @('--smoke-test', "`"$report`"") -PassThru
+if (-not $process.WaitForExit(120000)) {
+    Stop-Process -Id $process.Id
+    throw 'Owned frozen smoke check timed out'
+}
+if (-not (Test-Path -LiteralPath $report)) { throw 'Frozen smoke report is missing' }
+$result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+if ($process.ExitCode -ne 0 -or $result.success -ne $true -or $result.frozen -ne $true) {
+    throw "Frozen smoke check failed: $(Get-Content -LiteralPath $report -Raw)"
+}
+```
+
+The windowed executable must be waited on explicitly. If a failed build hangs on a startup-error
+dialog, stop only the smoke process that this check started, capture its available diagnostics,
+and fix the build; do not treat a missing report as success.
+
+## macOS Apple Silicon example
+
+These are native macOS shell commands, not commands to run from a Windows checkout. Replace the
+scratch parent with the agreed writable, non-synced path. No `sudo` is needed for an ordinary build.
+
+```sh
+set -e
+scratch=/private/tmp
+run=$(mktemp -d "$scratch/mediamongoose-build.XXXXXX")
+export TMPDIR="$run"
+python3.13 -m venv "$run/venv"
+python="$run/venv/bin/python"
+dist="$run/dist"
+work="$run/work"
+"$python" -c 'import build_app, tkinter; assert build_app.native_target() == "macos-arm64"; print(tkinter.Tcl().eval("info patchlevel"))'
+"$python" -m pip install --only-binary=:all: -r requirements-build.txt
+"$python" -m pip check
+"$python" build_app.py --dist-dir "$dist" --work-dir "$work"
+report="$dist/smoke-report.json"
+"$dist/MediaMongoose.app/Contents/MacOS/MediaMongoose" --smoke-test "$report"
+"$python" -c 'import json, sys; data = json.load(open(sys.argv[1], encoding="utf-8")); assert data.get("success") is True and data.get("frozen") is True, data' "$report"
+```
+
+Preserve the complete `.app` bundle, its symlinks, executable permissions and signatures. The builder
+uses native `ditto` for the release ZIP; do not substitute a generic recursive ZIP/copy operation.
+
+## Verify the deliverable
+
+- Read the actual smoke report and require both `success: true` and `frozen: true`. It checks
+  isolated Standard/Preview lifecycle, first-run setup, single-instance activation, browser assets,
+  logo rendering, HEIF thumbnails and offline reverse geocoding. It creates generated fixtures,
+  never opens the default config/library, and cleans its fixture directories.
+- Verify the ZIP digest against its adjacent `.zip.sha256` file. The checksum record contains the
+  archive basename, so run a checksum-file utility from the distribution directory.
+- Confirm the packaged `logo.png` matches the current [logo](../../../logo.png) and packaged static
+  assets match the intended checkout. This prevents handing back a stale ZIP after UI changes.
+- Confirm the ZIP includes the complete executable directory or `.app`, notices and dependency data,
+  with no personal config, import jobs, media library, FFmpeg or Hugin executables.
+- GUI verification is separate: with required approval, open the rebuilt app, inspect splash/artwork
+  and controls, and quit without starting the user's library. Use an isolated `--config` if exercising
+  servers. Stop only owned processes; never test real Trash/cloud-provider operations without approval.
+
+## Known packaging pitfalls
+
+- Windows CPython 3.14/Tk 9 can expose Tcl scripts through `//zipfs:` instead of ordinary directories.
+  `build_app.py` extracts the native Tcl/Tk script archives into `_tcl_data` and `_tk_data`.
+  A successful PyInstaller build alone does not establish a runnable native window.
+- Offline reverse geocoding needs both its packaged CSV/gzip data and dynamically imported SciPy
+  compatibility modules. Preserve the builder's collection logic and use the actual frozen geocoding
+  smoke check; a successful source import is not enough.
+- Runtime imports include bare `photo_id` and `video_convert` modules through `repo_modules.py`.
+  The builder includes the `iphoto` search path so those shared helpers are collected.
+- The splash and launcher use the root `logo.png`, not a downloaded image.
+- Do not "fix" a frozen failure by patching installed site-packages or manually changing only the
+  extracted release directory. Fix the committed build/runtime logic, test and rebuild a fresh artifact.
+
+## CI and release limits
+
+With approval to run GitHub Actions, the manually triggered **Package unsigned previews** workflow
+can build both targets on their respective native runners. Use the user's approved ref; local changes
+must be committed/pushed before CI can build them. Do not push merely to make packaging possible.
+Inspect both jobs' results and smoke reports before claiming both packages succeeded.
+
+Current outputs are **unsigned development previews**, not signed public releases. macOS native
+dependency pins and Finder behavior still need native validation; Developer ID signing/notarization,
+Windows public signing and minimum OS release qualification are separate gates. Never bypass
+SmartScreen/Gatekeeper warnings or claim macOS parity from a Windows-only run.
+
+## Finish
+
+Report the source revision/worktree scope, version, native target, executable/app and ZIP locations,
+checksum, smoke result and any unverified gates. Keep the requested deliverable, checksum, dependency
+inventory and report together; optionally register the ZIP as an artifact.
+
+Clean only the explicitly known venv/work directories and scratch logs created for this build after
+all checks finish. Do not recursively delete the enclosing run directory if it contains the release.
+Do not remove the user's previous packages or any application/config/library/recovery data.

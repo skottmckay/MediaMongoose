@@ -109,6 +109,8 @@ class ProgramDiscoveryTests(unittest.TestCase):
         self.assertIn("https://github.com/danwald/homebrew-hugin", message)
         self.assertIn("compatibility updates", message)
         self.assertIn("All eight Hugin command-line tools", message)
+        self.assertIn("INSTALL.md", message)
+        self.assertIn("MediaMongoose", message)
 
     def test_macos_finds_homebrew_even_when_the_launching_gui_has_no_path_entry(self):
         def is_file(path):

@@ -1,9 +1,8 @@
 """One date-sorted index over every library root.
 
 Each root is a folder tree of photos and videos. A media file may have a sidecar next to it with the
-same name and a '.json' extension instead of the media extension (see the flickr and iphoto folders
-of this repo for how those are written). The index hides the folder structure: it is a single list
-ordered by (date taken, root name, path).
+same name and a '.json' extension instead of the media extension. The index hides the folder structure:
+it is a single list ordered by (date taken, root name, path).
 
 Date taken comes from, in order:
   * the sidecar's date_taken;
@@ -15,8 +14,8 @@ Date taken comes from, in order:
   * the year/month folders, then the modified time.
 
 Sidecars are only created when something needs a stable id or somewhere to keep edits (adding a photo
-to a collection, editing its metadata). The id is the content id from iphoto/photo_id.py, and the
-sidecar uses the same fields as the iphoto sidecars, without the name prefix the other libraries use.
+to a collection, editing its metadata). The id comes from the shared photo_id helper; existing IDs
+are preserved when media is edited.
 """
 import collections
 import datetime as dt
