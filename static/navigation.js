@@ -1,6 +1,6 @@
-import {state, on, emit, current, parseRows} from './state.js';
+import {state, on, emit, current, parseRows, can} from './state.js';
 import {api} from './api.js';
-import {toast, fmtNumber} from './ui.js';
+import {toast, fmtNumber, requireCapability} from './ui.js';
 import {layout, scrollToIndex} from './grid.js';
 import {showCurrent, stop as stopSingle} from './single.js';
 import {invalidateAll} from './detail.js';
@@ -23,6 +23,11 @@ export function invalidateLibrary() {
 
 export async function refreshCollections() {
   const mine = ++collectionRequest;
+  if (!can('collections')) {
+    state.collections = [];
+    emit('collections');
+    return true;
+  }
   try {
     let data, revision;
     do {
@@ -41,6 +46,7 @@ export async function refreshCollections() {
 
 // A scope makes a background refresh conditional on the user still being in the original view.
 export async function loadList(cid = state.collection?.id ?? null, keepKey = current()?.key ?? state.lastKey, scope = null) {
+  if (cid && !requireCapability('collections')) return false;
   if (scope && (!viewCurrent(scope) || pendingList)) return false;
   const mine = ++listRequest;
   if (!scope) viewRevision++;
@@ -102,10 +108,12 @@ export function syncViews() {
   const empty = document.getElementById('empty');
   empty.hidden = collections || !none;
   empty.textContent = state.collection ? 'This collection is empty. Select photos and press C to add some.'
-    : 'No photos found. Check the root folders in the configuration file.';
+    : !can('collections') ? 'No photos or videos found in this preview folder.'
+    : 'No photos found. Check the library Media folder.';
 }
 
 export function setMode(mode) {
+  if (mode === 'collections' && !requireCapability('collections')) return;
   if (mode === 'single' && !state.items.length) mode = 'grid';
   const was = state.mode;
   state.mode = mode;

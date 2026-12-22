@@ -1,0 +1,299 @@
+"""Build unsigned native preview packages; never install dependencies or download tools.
+
+Use a dedicated Python 3.13 or 3.14 environment with requirements-build.txt installed.
+Windows x64 and macOS arm64 must each be built on their native platform.
+Dependency pins are reproducible inputs, not a claim of byte-identical binaries.
+"""
+import argparse
+import ast
+import hashlib
+import importlib.metadata
+import json
+import os
+import platform
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import sysconfig
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+NAME = "MediaMongoose"
+
+
+def native_target():
+    machine = platform.machine().lower()
+    if struct.calcsize("P") != 8:
+        raise ValueError("A native 64-bit Python interpreter is required.")
+    if sys.platform == "win32" and machine in {"amd64", "x86_64"}:
+        # An emulated AMD64 interpreter on Windows ARM is not a native x64 build.
+        native_machine = os.environ.get("PROCESSOR_ARCHITEW6432", machine).lower()
+        if native_machine in {"amd64", "x86_64"}:
+            return "windows-x64"
+    if sys.platform == "darwin" and machine == "arm64":
+        return "macos-arm64"
+    raise ValueError("Build on native Windows AMD64 or macOS arm64; cross-building is unsupported.")
+
+
+def launcher_version():
+    tree = ast.parse((ROOT / "launcher.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == "VERSION"
+                        for target in node.targets)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            version = node.value.value
+            if re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?", version):
+                return version
+    raise ValueError("launcher.py must expose a literal VERSION such as '0.1.0'.")
+
+
+def check_dependencies():
+    """Verify the committed dependency pins before freezing."""
+    from packaging.requirements import Requirement
+
+    requirements = [ROOT / "requirements-build.txt", ROOT / "constraints-build.txt"]
+    for path in requirements:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith(("#", "-")):
+                continue
+            requirement = Requirement(line)
+            if requirement.marker and not requirement.marker.evaluate():
+                continue
+            installed = importlib.metadata.version(requirement.name)
+            if not requirement.specifier.contains(installed):
+                raise ValueError(f"{requirement.name}=={installed} does not match {requirement}. "
+                                 "Use a dedicated environment with requirements-build.txt.")
+    # Importing Tk verifies the build interpreter supplies its Tcl/Tk extension without opening a GUI.
+    import tkinter  # noqa: F401
+
+
+def dependency_notices(destination, version, target):
+    """Record selected public metadata, never pip URLs, environment variables or machine paths."""
+    destination.mkdir(parents=True)
+    packages = []
+    distributions = sorted(importlib.metadata.distributions(),
+                           key=lambda distribution: distribution.metadata["Name"].lower())
+    for distribution in distributions:
+        metadata = distribution.metadata
+        name = metadata["Name"]
+        slug = re.sub(r"[^A-Za-z0-9._-]", "-", name)
+        licenses = []
+        for file in sorted(distribution.files or (), key=str):
+            if not re.match(r"^(licen[cs]e|copying|notice)(?:[._-]|$)", file.name, re.IGNORECASE):
+                continue
+            source = Path(distribution.locate_file(file))
+            if not source.is_file():
+                continue
+            relative = Path("licenses") / slug / f"{len(licenses):03d}-{file.name}"
+            output = destination / relative
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, output)
+            licenses.append(relative.as_posix())
+        packages.append({
+            "name": name,
+            "version": distribution.version,
+            "license_expression": metadata.get("License-Expression", ""),
+            "license": metadata.get("License", ""),
+            "license_files": licenses,
+        })
+    python_license = next((base / name
+                           for base in (Path(sys.base_prefix), Path(sysconfig.get_path("stdlib")))
+                           for name in ("LICENSE.txt", "LICENSE")
+                           if (base / name).is_file()), None)
+    if python_license is None:
+        raise ValueError("The build Python's LICENSE file was not found.")
+    shutil.copyfile(python_license, destination / "PYTHON-LICENSE.txt")
+    inventory = {
+        "application": NAME,
+        "version": version,
+        "target": target,
+        "python": platform.python_version(),
+        "scope": "Installed build environment; not every listed package is bundled. "
+                 "Native-library notices supplied by wheels are retained with their packages.",
+        "signing": "Unsigned preview; macOS uses only PyInstaller's required ad-hoc signature. "
+                   "No developer signing or notarization.",
+        "external_programs": ["FFmpeg (ffmpeg and ffprobe)", "Hugin"],
+        "packages": packages,
+    }
+    inventory_path = destination / "dependencies.json"
+    inventory_path.write_text(json.dumps(inventory, indent=2, ensure_ascii=False) + "\n",
+                              encoding="utf-8")
+    return inventory_path
+
+
+def tkinter_resources(work):
+    """New Windows Python builds distribute Tcl/Tk scripts as ZIPs rather than directories."""
+    import tkinter
+    library = tkinter.Tcl().eval("info library")
+    if sys.platform != "win32" or not library.startswith("//zipfs:"):
+        return []
+    resources = []
+    for package, marker, destination in (("tcl", "init.tcl", "_tcl_data"), ("tk", "tk.tcl", "_tk_data")):
+        candidates = sorted(Path(sys.base_prefix, "tcl").glob("lib%s*.zip" % package))
+        if len(candidates) != 1:
+            raise ValueError("Expected one native %s script archive; found %d" % (package, len(candidates)))
+        output = work / destination
+        prefix = package + "_library/"
+        with zipfile.ZipFile(candidates[0]) as archive:
+            if prefix + marker not in archive.namelist():
+                raise ValueError("Native %s archive is missing %s" % (package, marker))
+            for entry in archive.infolist():
+                if entry.is_dir() or not entry.filename.startswith(prefix):
+                    continue
+                relative = Path(entry.filename[len(prefix):])
+                if relative.is_absolute() or ".." in relative.parts:
+                    raise ValueError("Invalid native Tcl/Tk archive path.")
+                target = output / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.read(entry))
+        resources.append((str(output), destination))
+    return resources
+
+
+def spec_text(notices, version, target, tk_resources=()):
+    # Only imported Python modules are frozen. iphoto is an import search path, not a data tree.
+    return f'''# Generated by build_app.py; edit the builder, not this file.
+from importlib.metadata import distribution
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+root = Path({str(ROOT)!r})
+datas = [(str(root / "LICENSE"), "."),
+         (str(root / "logo.png"), "."),
+         ({str(notices)!r}, "third_party")]
+datas += {list(tk_resources)!r}
+static = root / "static"
+extensions = {{".html", ".css", ".js", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2"}}
+for file in sorted(static.rglob("*")):
+    if file.is_file() and file.suffix.lower() in extensions:
+        if file.is_symlink() or not file.resolve().is_relative_to(static.resolve()):
+            raise ValueError("Static assets must be local files: " + str(file))
+        datas.append((str(file), str(Path("static") / file.parent.relative_to(static))))
+
+binaries = []
+hiddenimports = ["photo_id", "video_convert", "_pillow_heif",
+                 "tkinter", "tkinter.filedialog", "tkinter.messagebox",
+                 "reverse_geocode", "scipy.spatial._ckdtree"]
+def not_tests(name):
+    return not any(part in {{"tests", "test"}} or part.startswith("test_")
+                   for part in name.split("."))
+
+for package in ("PIL", "pillow_heif", "send2trash"):
+    hiddenimports += collect_submodules(package, filter=not_tests)
+    datas += collect_data_files(package, include_py_files=False,
+                                excludes=["**/tests/**", "**/test_*"])
+datas += collect_data_files("reverse_geocode", includes=["*.csv", "*.gz"])
+hiddenimports += collect_submodules("scipy._external.array_api_compat.numpy", filter=not_tests)
+
+# Wheels may put HEIF DLLs beside _pillow_heif at site-packages root, not in its package.
+# Preserve wheel-relative library locations, including .libs directories on macOS.
+for package in ("Pillow", "pillow-heif"):
+    installed = distribution(package)
+    for file in installed.files or ():
+        relative = Path(str(file))
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        if relative.suffix.lower() in {{".dll", ".dylib", ".so"}} or ".so." in relative.name:
+            binaries.append((str(installed.locate_file(file)), str(relative.parent)))
+
+if {target!r} == "macos-arm64":
+    for package in ("objc", "Foundation", "AppKit"):
+        hiddenimports += collect_submodules(package, filter=not_tests)
+        datas += collect_data_files(package, include_py_files=False)
+
+a = Analysis([str(root / "launcher.py")],
+             pathex=[str(root), str(root / "iphoto")],
+             binaries=binaries, datas=datas, hiddenimports=hiddenimports,
+             hookspath=[], hooksconfig={{}}, runtime_hooks=[],
+             excludes=["pytest", "IPython", "matplotlib", "pandas"], noarchive=False)
+pyz = PYZ(a.pure)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name={NAME!r},
+          debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
+          console=False, disable_windowed_traceback=False,
+          target_arch={"'arm64'" if target == "macos-arm64" else "None"},
+          codesign_identity=None, entitlements_file=None)
+collection = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name={NAME!r})
+if {target!r} == "macos-arm64":
+    app = BUNDLE(collection, name={NAME + ".app"!r}, icon=None,
+                 bundle_identifier="org.mediamongoose.MediaMongoose",
+                 info_plist={{"CFBundleShortVersionString": {version!r},
+                             "CFBundleVersion": {version!r},
+                             "NSHighResolutionCapable": True}})
+'''
+
+
+def archive_app(application, archive, target):
+    if target == "macos-arm64":
+        # zipfile/shutil follow symlinks and do not preserve a signed .app's resource structure.
+        subprocess.run(["/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent",
+                        str(application), str(archive)], check=True)
+    else:
+        with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as output:
+            for file in sorted(application.rglob("*")):
+                if file.is_file():
+                    output.write(file, file.relative_to(application.parent).as_posix())
+    with archive.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    checksum = archive.with_suffix(archive.suffix + ".sha256")
+    checksum.write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    return checksum
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dist-dir", type=Path, required=True,
+                        help="Native output path for the app, ZIP, checksum and dependency inventory.")
+    parser.add_argument("--work-dir", type=Path, required=True,
+                        help="Empty native work path; existing nonempty work directories are refused.")
+    args = parser.parse_args(argv)
+    try:
+        target = native_target()
+        if sys.version_info[:2] not in {(3, 13), (3, 14)}:
+            raise ValueError("Packaging requires Python 3.13 or 3.14; "
+                             "source execution supports other versions.")
+        version = launcher_version()
+        check_dependencies()
+        dist, work = args.dist_dir.resolve(), args.work_dir.resolve()
+        if any(path == ROOT or ROOT.is_relative_to(path) for path in (dist, work)):
+            raise ValueError("Build paths cannot be the checkout root or its ancestors.")
+        if dist.is_relative_to(work) or work.is_relative_to(dist):
+            raise ValueError("--dist-dir and --work-dir must be separate, non-nested directories.")
+        if work.exists() and (not work.is_dir() or any(work.iterdir())):
+            raise ValueError("--work-dir must be empty; choose a fresh directory.")
+        stem = f"{NAME}-{version}-{target}-unsigned"
+        application = dist / (NAME + ".app" if target == "macos-arm64" else NAME)
+        archive = dist / (stem + ".zip")
+        inventory = dist / (stem + ".dependencies.json")
+        outputs = (dist / NAME, application, archive, archive.with_suffix(".zip.sha256"), inventory)
+        if any(path.exists() for path in outputs):
+            raise ValueError("An output already exists; choose a fresh --dist-dir.")
+        work.mkdir(parents=True, exist_ok=True)
+        dist.mkdir(parents=True, exist_ok=True)
+        notices = work / "third_party"
+        source_inventory = dependency_notices(notices, version, target)
+        spec = work / f"{NAME}.spec"
+        spec.write_text(spec_text(notices, version, target, tkinter_resources(work)), encoding="utf-8")
+        subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm",
+                        "--distpath", str(dist), "--workpath", str(work / "pyinstaller"),
+                        str(spec)], cwd=ROOT, check=True)
+        executable = (application / "Contents" / "MacOS" / NAME if target == "macos-arm64"
+                      else application / f"{NAME}.exe")
+        if not executable.is_file():
+            raise ValueError(f"PyInstaller did not produce the expected executable: {executable}")
+        shutil.copyfile(source_inventory, inventory)
+        checksum = archive_app(application, archive, target)
+    except (OSError, ValueError, ImportError, importlib.metadata.PackageNotFoundError,
+            subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Packaging failed: {error}\n")
+    print(f"Unsigned preview: {archive}\nSHA256: {checksum}\nDependencies: {inventory}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

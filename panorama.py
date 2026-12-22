@@ -62,7 +62,7 @@ def run(executable, args, work):
            "PATH": os.path.dirname(executable) + os.pathsep + os.environ.get("PATH", "")}
     try:
         result = subprocess.run([executable, *args], cwd=work, env=env, capture_output=True, timeout=600,
-                                text=True, encoding="utf-8", errors="replace")
+                                text=True, encoding="utf-8", errors="replace", **programs.subprocess_options())
     except subprocess.TimeoutExpired as e:
         raise PanoramaError("%s timed out after 10 minutes; no panorama was saved." % os.path.basename(executable)) from e
     if result.returncode:
@@ -155,6 +155,7 @@ def metadata(items, originals, digest, name):
                 data[field] = value
     data.update({field: "\n\n".join(values) for field, values in text_values.items() if values})
     data.update(id=photo_id.photo_id(digest), file=name, type="image", source="panorama",
+                metadata_version=1, import_info=[],
                 date_taken=items[0].date.isoformat(timespec="seconds"), date_source=items[0].date_source,
                 panorama_from=[{"root": item.root, "file": item.rel, "metadata": original}
                                for item, original in zip(items, originals)])

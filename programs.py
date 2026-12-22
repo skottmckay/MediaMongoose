@@ -1,13 +1,33 @@
-"""Executable discovery that also covers standard macOS package locations."""
+"""Executable discovery and windowless subprocess options for desktop launches."""
 import os
 import shutil
+import subprocess
 import sys
+
+
+def subprocess_options():
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
 
 
 def find(name, app_bundles=()):
     found = shutil.which(name)
     if found:
         return found
+    if sys.platform == "win32":
+        if name not in ("ffmpeg", "ffprobe"):
+            return None
+        local = os.environ.get("LOCALAPPDATA")
+        folders = [os.path.join(local, "Microsoft", "WinGet", "Links"),
+                   os.path.join(local, "Programs", "FFmpeg", "bin")] if local else []
+        if os.environ.get("ProgramFiles"):
+            folders.append(os.path.join(os.environ["ProgramFiles"], "FFmpeg", "bin"))
+        for folder in folders:
+            path = os.path.join(folder, name + ".exe")
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+        return None
     if sys.platform != "darwin":
         return None
     folders = ["/opt/homebrew/bin", "/usr/local/bin"]

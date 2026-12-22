@@ -1,0 +1,17 @@
+# Runtime versions observed in the Windows development environment.
+# macOS arm64 wheels and the Cocoa pins below still require native CI validation.
+Pillow==13.0.0
+pillow-heif==1.8.1
+Send2Trash==2.2.0
+reverse_geocode==1.6.6
+numpy==2.5.5
+scipy==1.18.1
+pyobjc-core==11.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==11.1; sys_platform == "darwin"
+
+# Build dependency closure; changing pins is an explicit, reversible source change.
+altgraph==0.17.4
+packaging==26.4
+pefile==2023.2.7; sys_platform == "win32"
+pywin32-ctypes==0.2.3; sys_platform == "win32"
+macholib==1.16.3; sys_platform == "darwin"

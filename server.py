@@ -1,7 +1,7 @@
 """Local web server for the media viewer.
 python server.py [[--config PATH] [--default-directory PATH] | --folder PATH [--clean-cache]] [--port N] [--no-browser]
 
---default-directory is required when the config file does not exist yet (see config.load).
+Without configuration, Standard starts an interactive library setup page.
 
 Everything is addressed by item key (see library.item_key), never by path, so a request can only reach
 files that are in the index. The server listens on 127.0.0.1 only; it rejects other Host headers
@@ -15,17 +15,20 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import socket
 import sys
+import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import collection_store
 import config
+import import_service
 import media
 import panorama
-from application import App, NotFound
+from application import App, Forbidden, NotFound
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 CHUNK = 1 << 18
@@ -97,6 +100,9 @@ class Handler(BaseHTTPRequestHandler):
                 f.seek(start)
                 left = length
                 while left > 0:
+                    if getattr(self.server, "stopping", False):
+                        self.close_connection = True
+                        break
                     chunk = f.read(min(CHUNK, left))
                     if not chunk:
                         break
@@ -106,6 +112,9 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # the browser cancelled (e.g. scrolled past a thumbnail)
 
     def dispatch(self, method):
+        if getattr(self.server, "stopping", False):
+            self.close_connection = True
+            return self.send_json({"error": "The viewer is stopping."}, 503)
         url = urlsplit(self.path)
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
         if host not in ("127.0.0.1", "localhost"):
@@ -114,6 +123,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "missing X-Viewer header"}, 403)
         query = {k: v[-1] for k, v in parse_qs(url.query).items()}
         try:
+            if (self.app is None and url.path.startswith("/api/")
+                    and url.path not in ("/api/status", "/api/setup", "/api/setup/validate", "/api/setup/retry")):
+                self.close_connection = True
+                return self.send_json({"error": "Finish library setup before using the viewer."}, 409)
+            if (self.app is not None and self.app.cfg.folder is not None and method != "GET"
+                    and url.path not in ("/api/delete", "/api/undo", "/api/rescan")):
+                self.close_connection = True  # rejected request bodies must not become the next request
+                raise Forbidden("Only deletion, deletion Undo and rescanning are available in Preview.")
             for verb, pattern, func in self.routes:
                 m = pattern.fullmatch(url.path)
                 if verb == method and m:
@@ -123,6 +140,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "not found"}, 404)
         except NotFound as e:
             self.send_json({"error": str(e)}, 404)
+        except Forbidden as e:
+            self.send_json({"error": str(e)}, 403)
+        except (import_service.ImportBusy, import_service.RecoveryRequired) as e:
+            self.send_json({"error": str(e)}, 409)
         except (collection_store.CollectionError, ValueError, KeyError, TypeError) as e:
             self.send_json({"error": str(e) or type(e).__name__}, 400)
         except (ConnectionError, BrokenPipeError):
@@ -152,16 +173,114 @@ class Handler(BaseHTTPRequestHandler):
     # -- routes
 
     def status(self, query):
+        if self.app is None:
+            return self.send_json(self.server.startup_status())
         idx = self.app.index
         self.send_json({**idx.progress, "viewer": "MediaView", "folder": self.app.cfg.folder,
+                        "capabilities": self.app.capabilities,
                         "roots": [r.name for r in self.app.cfg.roots],
                         "missing_roots": idx.missing_roots, "count": len(idx.items),
                         "ffmpeg": bool(self.app.media.ffmpeg)})
+
+    def setup_request(self):
+        if self.app is not None or not getattr(self.server, "setup_path", None):
+            raise Forbidden("Library setup is only available before a configuration has been loaded.")
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != "http://" + self.headers.get("Host", ""):
+            self.close_connection = True
+            raise Forbidden("Library setup must be requested from this viewer.")
+        body = self.read_body()
+        if not isinstance(body, dict):
+            raise ValueError("Expected a setup request object.")
+        token = body.get("token")
+        if not isinstance(token, str) or not secrets.compare_digest(token, self.server.setup_token):
+            raise Forbidden("This setup session is invalid. Reload the page and try again.")
+        return body
+
+    def validate_setup(self, query):
+        body = self.setup_request()
+        if self.server.setup_error:
+            raise ValueError("Resolve the existing configuration problem and retry startup first.")
+        create = body.get("create", False)
+        if not isinstance(create, bool):
+            raise ValueError("Create folder must be true or false.")
+        self.send_json(config.inspect_directory(body.get("root"), os.path.dirname(self.server.setup_path),
+                                                create=create))
+
+    def complete_setup(self, query):
+        body = self.setup_request()
+        with self.server.setup_lock:
+            if self.server.app is not None:
+                return self.send_json({"started": True, "root": self.server.app.cfg.root})
+            if self.server.setup_error:
+                raise ValueError("Resolve the existing configuration problem and retry startup first.")
+            if not isinstance(body.get("revision"), str) or not body["revision"]:
+                raise ValueError("Check the library folder before confirming setup.")
+            create = body.get("create", False)
+            if not isinstance(create, bool):
+                raise ValueError("Create folder must be true or false.")
+            cfg = config.initialize(self.server.setup_path, body.get("root"), create=create,
+                                    revision=body["revision"])
+            self.server.activate(cfg)
+        self.send_json({"started": True, "root": cfg.root})
+
+    def retry_setup(self, query):
+        self.setup_request()
+        with self.server.setup_lock:
+            if self.server.app is not None:
+                return self.send_json({"started": True})
+            try:
+                cfg = config.load(self.server.setup_path)
+                self.server.activate(cfg)
+            except config.ConfigMissing:
+                self.server.setup_error = None
+            except config.LibraryUnavailable as error:
+                self.server.setup_error = {"state": "library_unavailable", "error": str(error)}
+            except (OSError, ValueError) as error:
+                self.server.setup_error = {"state": "configuration_error", "error": str(error)}
+        self.send_json(self.server.startup_status() if self.server.app is None else {"started": True})
 
     def listing(self, query):
         if self.app.index.progress["state"] != "ready":
             return self.send_json({"error": "still scanning"}, 503)
         self.send_json(self.app.listing(query.get("collection")))
+
+    def import_status(self, query):
+        manager = self.app.imports
+        self.send_json({"job": manager.status(), "token": manager.token})
+
+    def import_job(self, query, identity):
+        self.send_json(self.app.imports.status(identity))
+
+    def import_request(self):
+        self.app.require("import")
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != "http://" + self.headers.get("Host", ""):
+            self.close_connection = True
+            raise Forbidden("Import must be requested from this viewer.")
+        body = self.read_body()
+        if not isinstance(body, dict):
+            raise ValueError("Expected an import request object.")
+        token = body.get("token")
+        if not isinstance(token, str) or not secrets.compare_digest(token, self.app.imports.token):
+            raise Forbidden("This import session is invalid. Reload the page and try again.")
+        return body
+
+    def create_import(self, query):
+        self.send_json(self.app.start_import(self.import_request().get("source")), 202)
+
+    def continue_import(self, query, identity):
+        body = self.import_request()
+        self.send_json(self.app.imports.proceed(identity, allow_download=body.get("allow_download", False),
+                                                prefer=body.get("prefer"), update_dates=body.get("update_dates", False)))
+
+    def cancel_import(self, query, identity):
+        self.import_request()
+        self.send_json(self.app.imports.cancel(identity))
+
+    def resume_import(self, query, identity):
+        self.import_request()
+        self.send_json(self.app.imports.resume(identity))
 
     def rescan(self, query):
         self.send_json({"started": self.app.start_scan()})
@@ -281,7 +400,16 @@ def route(verb, pattern, func):
 KEY = r"([0-9a-f]{16})"
 CID = r"([A-Za-z0-9_.-]{1,80})"
 route("GET", r"/api/status", Handler.status)
+route("POST", r"/api/setup/validate", Handler.validate_setup)
+route("POST", r"/api/setup", Handler.complete_setup)
+route("POST", r"/api/setup/retry", Handler.retry_setup)
 route("GET", r"/api/index", Handler.listing)
+route("GET", r"/api/import", Handler.import_status)
+route("POST", r"/api/import", Handler.create_import)
+route("GET", r"/api/import/([0-9a-f]{32})", Handler.import_job)
+route("POST", r"/api/import/([0-9a-f]{32})/continue", Handler.continue_import)
+route("POST", r"/api/import/([0-9a-f]{32})/cancel", Handler.cancel_import)
+route("POST", r"/api/import/([0-9a-f]{32})/resume", Handler.resume_import)
 route("POST", r"/api/rescan", Handler.rescan)
 route("GET", r"/api/item/" + KEY, Handler.detail)
 route("PUT", r"/api/item/" + KEY + "/meta", Handler.update_meta)
@@ -313,6 +441,21 @@ class ViewerHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = sys.platform != "win32"
     allow_reuse_port = False
 
+    def startup_status(self):
+        return {**(self.setup_error or {"state": "setup"}), "config_path": self.setup_path,
+                "setup_token": self.setup_token}
+
+    def activate(self, cfg, scan=True):
+        config.require_available(cfg)
+        app = App(cfg)
+        try:
+            if scan:
+                app.start_scan()
+        except Exception:
+            app.media.close()
+            raise
+        self.app = self.RequestHandlerClass.app = app
+
     def server_bind(self):
         if sys.platform == "win32":
             # SO_REUSEADDR lets a second Windows server steal requests from the first.
@@ -323,19 +466,30 @@ class ViewerHTTPServer(ThreadingHTTPServer):
         super().server_close()
         app = getattr(self, "app", None)
         if app:
-            app.media.close()
+            app.close()
 
 
 def make_server(cfg, port=None, scan=True):
     handler = type("BoundHandler", (Handler,), {})
-    server = ViewerHTTPServer(("127.0.0.1", cfg.port if port is None else port), handler)
+    if port is None:
+        port = cfg.port if cfg is not None else config.DEFAULT_PORT
+    server = ViewerHTTPServer(("127.0.0.1", port), handler)
+    server.app = None
     try:
-        server.app = handler.app = App(cfg)
-        if scan:
-            server.app.start_scan()
+        if cfg is not None:
+            server.activate(cfg, scan)
     except Exception:
         server.server_close()
         raise
+    return server
+
+
+def make_setup_server(path, port=None, error=None):
+    server = make_server(None, port, scan=False)
+    server.setup_path = os.path.abspath(path)
+    server.setup_error = error
+    server.setup_token = secrets.token_urlsafe(32)
+    server.setup_lock = threading.Lock()
     return server
 
 
@@ -360,11 +514,29 @@ def same_folder_viewer(port, folder):
         connection.close()
 
 
+def standard_configuration(path, default_directory=None):
+    """Load existing Standard settings or return the appropriate setup/recovery state."""
+    try:
+        cfg = config.load(path, default_directory)
+        config.require_available(cfg)
+        return cfg, None
+    except config.ConfigMissing:
+        return None, None
+    except config.LibraryUnavailable as error:
+        if default_directory:
+            raise
+        return None, {"state": "library_unavailable", "error": str(error)}
+    except (OSError, ValueError) as error:
+        if default_directory:
+            raise
+        return None, {"state": "configuration_error", "error": str(error)}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Local photo and video viewer")
     parser.add_argument("--config", help="config.json (default: %s)" % os.path.join(config.APP_DIR, "config.json"))
-    parser.add_argument("--default-directory", help="existing media folder to index when creating a missing config; "
-                        "collections are stored beside the config; ignored if the config already exists")
+    parser.add_argument("--default-directory", help="empty library folder or existing Media/Collections layout "
+                        "for a missing config; ignored if the config already exists")
     parser.add_argument("--folder", help="view only this folder and its subfolders, ignoring the config file")
     parser.add_argument("--clean-cache", action="store_true",
                         help="with --folder: delete what viewing that folder cached (not its collections), then exit")
@@ -388,14 +560,19 @@ def main(argv=None):
         if kept:
             print("Its collections were kept:", kept)
         return
+    path = args.config or os.path.join(config.APP_DIR, "config.json")
+    cfg, startup_error = None, None
     try:
-        cfg = config.for_folder(args.folder) if args.folder else config.load(args.config, args.default_directory)
-    except ValueError as e:
-        parser.error(str(e))
-    port = cfg.port if args.port is None else args.port
+        if args.folder:
+            cfg = config.for_folder(args.folder)
+        else:
+            cfg, startup_error = standard_configuration(path, args.default_directory)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    port = (cfg.port if cfg is not None else config.DEFAULT_PORT) if args.port is None else args.port
     while True:
         try:
-            server = make_server(cfg, port)
+            server = make_server(cfg, port) if cfg is not None else make_setup_server(path, port, startup_error)
             break
         except OSError as e:
             # Windows reports access denied when the other listener bound the port exclusively.
@@ -413,14 +590,17 @@ def main(argv=None):
             print("Port %d is unavailable; trying %d." % (port, port + 1))
             port += 1
     url = "http://127.0.0.1:%d/" % server.server_address[1]
-    print("Media viewer on", url, "| collections:", cfg.collections_dir, "| caches:", cfg.app_dir)
-    if not (server.app.media.ffmpeg and server.app.media.ffprobe):
-        print("ffmpeg/ffprobe not found: videos will not open or have thumbnails. Install FFmpeg and restart "
-              "the viewer (see README.md).")
-    try:
-        panorama.tools()
-    except panorama.PanoramaError as e:
-        print("Panoramas unavailable:", e)
+    if cfg is None:
+        print("Library setup on", url, "| configuration:", path)
+    else:
+        print("Media viewer on", url, "| collections:", cfg.collections_dir, "| caches:", cfg.app_dir)
+        if not (server.app.media.ffmpeg and server.app.media.ffprobe):
+            print("ffmpeg/ffprobe not found: videos will not open or have thumbnails. Install FFmpeg and restart "
+                  "the viewer (see README.md).")
+        try:
+            panorama.tools()
+        except panorama.PanoramaError as e:
+            print("Panoramas unavailable:", e)
     if not args.no_browser:
         webbrowser.open(url)
     try:

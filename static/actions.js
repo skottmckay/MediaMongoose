@@ -1,6 +1,6 @@
-import {state, on, emit, current, parseRows} from './state.js';
+import {state, on, emit, current, parseRows, can} from './state.js';
 import {api} from './api.js';
-import {el, icon, toast, modal, askText, askConfirm, fmtNumber} from './ui.js';
+import {el, icon, toast, modal, askText, askConfirm, fmtNumber, requireCapability} from './ui.js';
 import {showCurrent, reload as reloadSingle, setRotating, closeVideoForDelete, videoTimes,
   pauseVideo} from './single.js';
 import {askTrim, fmtTime, fmtStart} from './trim.js';
@@ -42,6 +42,7 @@ function refreshDeletedCollections(ids, photos = false) {
 }
 
 export async function changeDate(detail) {
+  if (!requireCapability('change_date')) return;
   if (busy || current()?.key !== detail.key) return;
   const view = captureView(), key = detail.key;
   setBusy(true);
@@ -146,7 +147,7 @@ export async function changeDate(detail) {
 // ---- rotate ----
 
 export function panoramaEligible() {
-  if (state.mode !== 'grid' || busy) return false;
+  if (!can('panorama') || state.mode !== 'grid' || busy) return false;
   const items = state.items.filter(i => state.selection.has(i.key));
   if (items.length < 2 || items.some(i => i.video)) return false;
   // Dates are local wall-clock values on the server, not instants affected by the browser's DST rules.
@@ -155,6 +156,7 @@ export function panoramaEligible() {
 }
 
 export async function createPanorama() {
+  if (!requireCapability('panorama')) return;
   if (!panoramaEligible()) return;
   const keys = targetKeys(), view = captureView(), cid = view.cid;
   setBusy(true);
@@ -187,6 +189,7 @@ let rotating = false, toldViewerOnly = false;
 
 /** Turns the media on screen clockwise, saved straight away (the server decides where the rotation is kept). */
 export async function rotateCurrent() {
+  if (!requireCapability('rotate')) return;
   const item = current();
   if (state.mode !== 'single' || !item || busy || rotating) return;
   rotating = true;
@@ -223,6 +226,7 @@ export async function rotateCurrent() {
 
 /** Asks which part of the video on screen to keep, then keeps only that (Undo brings the whole video back). */
 export async function trimCurrent() {
+  if (!requireCapability('trim')) return;
   const item = current();
   if (state.mode !== 'single' || !item || !item.video || busy) return;
   const view = captureView();
@@ -271,6 +275,7 @@ function offerUndo(message, undo) {
 
 /** Takes the latest deletion (or trim) back out of Trash and shows what came back. */
 export async function undoDelete() {
+  if (!requireCapability('undo')) return;
   if (busy) return;
   if (!state.undo) { toast('Nothing to undo'); return; }
   const view = captureView();
@@ -309,6 +314,7 @@ export async function undoDelete() {
 }
 
 export async function deleteSelected() {
+  if (!requireCapability('delete')) return;
   if (state.mode === 'collections') return deleteCollections();
   const keys = targetKeys();
   if (!keys.length || busy) return;
@@ -343,9 +349,10 @@ export async function deleteSelected() {
 
 // ---- collections ----
 
-export const cleanupEligible = () => state.mode === 'collections' && !busy;
+export const cleanupEligible = () => can('collections') && state.mode === 'collections' && !busy;
 
 export async function cleanupCollections() {
+  if (!requireCapability('collections')) return;
   if (!cleanupEligible()) return;
   const view = captureView();
   setBusy(true);
@@ -381,11 +388,12 @@ export async function cleanupCollections() {
 }
 
 export function exportEligible() {
-  return state.mode === 'collections' && !busy && state.picked.size === 1
+  return can('export') && state.mode === 'collections' && !busy && state.picked.size === 1
     && state.collections.some(c => state.picked.has(c.id));
 }
 
 export async function exportCollection() {
+  if (!requireCapability('export')) return;
   if (!exportEligible()) return;
   const collection = state.collections.find(c => state.picked.has(c.id));
   let exporting = false;
@@ -432,7 +440,7 @@ export async function exportCollection() {
         });
         return el('div', {},
           el('label', {for: 'export-folder'}, 'Destination folder (full path)'), input,
-          el('p', {class: 'hint'}, 'Copy all photos, videos and their JSON sidecars here, keeping their filenames. '
+          el('p', {class: 'hint'}, 'Copy all photos, videos and their metadata here, keeping their filenames. '
             + 'The folder is created if needed. Identical files are skipped; different files are never overwritten. '
             + 'Online-only originals will be downloaded. Originals stay unchanged.'),
           error, el('div', {class: 'modal-buttons'}, cancel, ok));
@@ -447,6 +455,7 @@ export async function exportCollection() {
 
 /** Deletes the collections selected in the collections view, and if asked also the photos in them. */
 async function deleteCollections() {
+  if (!requireCapability('collections')) return;
   const chosen = state.collections.filter(c => state.picked.has(c.id));
   if (!chosen.length || busy) return;
   setBusy(true);
@@ -538,6 +547,7 @@ async function withProgress(count, text, fn) {
 }
 
 export async function createCollection(keys, name = null) {
+  if (!requireCapability('collections')) return;
   if (!keys.length) return;
   name = name || await askText('New collection', '', 'Collection name', 'Create');
   if (!name) return;
@@ -554,6 +564,7 @@ export async function createCollection(keys, name = null) {
 }
 
 export async function addToCollection(keys = targetKeys(true)) {
+  if (!requireCapability('collections')) return;
   if (!keys.length) return;
   const choice = await pickCollection();
   if (!choice) return;
@@ -573,6 +584,7 @@ export async function addToCollection(keys = targetKeys(true)) {
 export const newCollectionFromSelection = () => createCollection(targetKeys(true));
 
 export async function removeFromCollection() {
+  if (!requireCapability('collections')) return;
   const coll = state.collection, keys = targetKeys();
   if (!coll || !keys.length) return;
   try {
@@ -587,6 +599,7 @@ export async function removeFromCollection() {
 }
 
 export async function renameCollection() {
+  if (!requireCapability('collections')) return;
   const coll = state.collection;
   if (!coll) return;
   const name = await askText('Rename collection', coll.name, 'Collection name', 'Rename');
@@ -604,6 +617,7 @@ export async function renameCollection() {
 }
 
 export async function deleteCollection() {
+  if (!requireCapability('collections')) return;
   const coll = state.collection;
   if (!coll || busy) return;
   const ok = await askConfirm('Delete collection', `Delete the collection “${coll.name}”? The photos in it are not deleted.`,

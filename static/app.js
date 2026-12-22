@@ -1,4 +1,4 @@
-import {state, on, emit, current, save} from './state.js';
+import {state, on, emit, current, save, can} from './state.js';
 import {api, sleep} from './api.js';
 import {el, setButton, toast, modalOpen, fmtNumber} from './ui.js';
 import {initGrid, SIZE_LABELS, setThumb, move, clearSelection, selectAll, toggleCurrent} from './grid.js';
@@ -8,6 +8,8 @@ import {initCollections, onKey as collectionsKey, clearPicked} from './collectio
 import {openNavigator} from './navigator.js';
 import {loadDetail} from './detail.js';
 import {captureView, viewCurrent, invalidateLibrary} from './navigation.js';
+import {setupLibrary} from './setup.js';
+import {initImport} from './imports.js';
 import {
   initActions, loadList, refreshCollections, switchCollection, setMode, setCurrent, goTo, step, deleteSelected,
   addToCollection, newCollectionFromSelection, removeFromCollection, renameCollection, deleteCollection, rotateCurrent,
@@ -21,6 +23,11 @@ async function waitReady(onProgress) {
   for (;;) {
     const s = await api('/api/status');
     if (s.state === 'ready') return s;
+    if (['setup', 'configuration_error', 'library_unavailable'].includes(s.state)) {
+      document.body.classList.add('starting-library');
+      await setupLibrary(s);
+      continue;
+    }
     if (s.state === 'error') throw new Error(s.error || 'The scan failed');
     onProgress(s.total ? `Scanning… ${fmtNumber(s.done)} of ${fmtNumber(s.total)}` : 'Scanning the folders…');
     await sleep(400);
@@ -76,7 +83,9 @@ function syncToolbar() {
   $('btn-grid').classList.toggle('active', grid);
   $('btn-single').classList.toggle('active', mode === 'single');
   $('btn-collections').classList.toggle('active', colls);
-  $('collection-group').hidden = colls;
+  $('btn-collections').hidden = !can('collections');
+  $('collection-group').hidden = colls || !can('collections');
+  $('preview-label').hidden = !state.capabilities || can('edit_metadata');
   $('zoom-group').hidden = !grid;
   $('zoom-label').textContent = SIZE_LABELS[state.thumb];
   $('zoom-out').disabled = state.thumb === 0;
@@ -87,17 +96,17 @@ function syncToolbar() {
   $('btn-panel').hidden = colls;
   $('selection-actions').hidden = colls ? n === 0 : !has || (grid && n === 0);
   $('sel-count').textContent = grid || colls ? `${fmtNumber(n)} selected` : '';
-  act('add').hidden = act('new').hidden = colls;
-  act('remove').hidden = colls || !state.collection;
+  act('add').hidden = act('new').hidden = colls || !can('collections');
+  act('remove').hidden = colls || !state.collection || !can('collections');
   act('clear').hidden = !(grid || colls);
-  act('panorama').hidden = !grid;
+  act('panorama').hidden = !grid || !can('panorama');
   act('panorama').disabled = !panoramaEligible();
-  act('export').hidden = !colls;
+  act('export').hidden = !colls || !can('export');
   act('export').disabled = !exportEligible();
-  $('btn-cleanup').hidden = !colls;
+  $('btn-cleanup').hidden = !colls || !can('collections');
   $('btn-cleanup').disabled = !cleanupEligible();
   act('delete').title = colls ? 'Delete the selected collections (Delete)' : 'Move the selection to Trash (Delete)';
-  $('coll-rename').hidden = $('coll-delete').hidden = !state.collection;
+  $('coll-rename').hidden = $('coll-delete').hidden = !state.collection || !can('collections');
   $('btn-undo').hidden = !state.undo;
   if (state.undo) $('btn-undo').title = `Undo: ${state.undo.label} (Ctrl+Z)`;
 }
@@ -241,7 +250,7 @@ async function boot() {
   initActions();
   initCollections();
   on('collections', drawCollections);
-  for (const event of ['mode', 'list', 'selection', 'thumb', 'panel', 'picked', 'undo']) on(event, syncToolbar);
+  for (const event of ['mode', 'list', 'selection', 'thumb', 'panel', 'picked', 'undo', 'capabilities']) on(event, syncToolbar);
   on('list', drawCollections);
   for (const event of ['mode', 'cur', 'list', 'selection', 'picked', 'collections']) on(event, drawPosition);
   on('mode', drawPath);
@@ -257,12 +266,17 @@ async function boot() {
 
   try {
     const status = await waitReady(text => { $('loading-text').textContent = text; });
+    if (!status.capabilities) throw new Error('Viewer capabilities are missing; restart the server and reload.');
+    state.capabilities = status.capabilities;
+    emit('capabilities');
     if (status.missing_roots?.length) toast(`Folders not found: ${status.missing_roots.join(', ')}`, {error: true, ms: 9000});
     await refreshCollections();
     setUndo((await api('/api/undo')).undo);  // deletions made from another window can be undone from this one
     await loadList(null, state.lastKey);
     setMode('grid');
+    document.body.classList.remove('starting-library');
     $('loading').hidden = true;
+    initImport();
   } catch (e) {
     $('loading-text').textContent = 'Could not start: ' + e.message;
   }

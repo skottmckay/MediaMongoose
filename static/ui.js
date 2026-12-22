@@ -1,3 +1,5 @@
+import {can} from './state.js';
+
 const ICONS = {
   grid: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>',
@@ -77,6 +79,12 @@ export function fmtSize(bytes) {
 }
 
 // ---- toasts and dialogs ----
+
+export function requireCapability(capability) {
+  if (can(capability)) return true;
+  toast('This operation is unavailable in this viewer.', {error: true});
+  return false;
+}
 
 export function toast(message, {error = false, ms = 3500, action = null, sticky = false} = {}) {
   const node = el('div', {class: 'toast' + (error ? ' error' : '')}, el('span', {}, message));

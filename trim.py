@@ -25,6 +25,7 @@ import subprocess
 import sys
 from fractions import Fraction
 
+import programs
 from repo_modules import video_convert
 
 COPY_FORMATS = {".mov": "mov", ".mp4": "mp4", ".m4v": "mp4"}  # ffmpeg's own "m4v" muxer writes raw video
@@ -104,7 +105,8 @@ def keyframe(src, t, ffprobe):
     or None if ffprobe cannot tell."""
     def probe(*args):
         proc = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", *args, "-of", "json", src],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              **programs.subprocess_options())
         return json.loads(proc.stdout) if not proc.returncode else {}
 
     try:
@@ -158,7 +160,8 @@ def copy_problems(found, path, length, ffmpeg, ffprobe):
                                                                 video_convert.reads_as(found)))
     for edge in (["-t", EDGE], ["-sseof", "-" + EDGE]):
         decode = subprocess.run([ffmpeg, "-v", "error", "-xerror", *edge, "-i", path, "-f", "null", "-"],
-                                capture_output=True, text=True, encoding="utf-8", errors="replace")
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                **programs.subprocess_options())
         if decode.returncode or decode.stderr.strip():
             problems.append("does not decode cleanly: %s" % decode.stderr.strip()[-300:])
             break
@@ -168,7 +171,8 @@ def copy_problems(found, path, length, ffmpeg, ffprobe):
 def write(args, out, check):
     """Runs ffmpeg `args` to write out, then check() -> problems. out is removed if anything fails."""
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              **programs.subprocess_options())
         if proc.returncode:
             raise TrimError("ffmpeg failed: %s" % proc.stderr.strip()[-300:])
         problems = check()

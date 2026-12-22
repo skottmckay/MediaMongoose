@@ -19,6 +19,10 @@ const detail = (key, title = key) => ({
   meta: {title}, readonly: [], date: '2026-01-01T12:00:00', collections: [],
   rel: key + '.jpg', root: 'Library', size: 10, local: true,
 });
+const capabilities = preview => ({
+  edit_metadata: !preview, change_date: !preview, rotate: !preview, trim: !preview,
+  panorama: !preview, collections: !preview, export: !preview, delete: true, undo: true, import: !preview,
+});
 
 class Element {
   constructor(tag) {
@@ -44,6 +48,7 @@ class Element {
         return add;
       },
       add: name => this.classList.toggle(name, true),
+      remove: name => this.classList.toggle(name, false),
     };
   }
   append(...children) {
@@ -98,6 +103,7 @@ class Element {
   focus() {}
   select() {}
   scrollIntoView() {}
+  click() { if (!this.disabled) return this.fire('click'); }
   canPlayType() { return ''; }
   pause() { this.paused = true; }
   play() { this.paused = false; return Promise.resolve(); }
@@ -111,23 +117,41 @@ const button = (root, text) => {
   return found;
 };
 
-async function browser() {
+async function browser({preview = false, boot = false, startup = null} = {}) {
   const routes = new Map(), calls = [], timers = new Map(), images = [], modules = new Map();
+  class Input extends Element { constructor() { super('input'); } }
+  class Textarea extends Element { constructor() { super('textarea'); } }
+  class Select extends Element { constructor() { super('select'); } }
+  class Button extends Element { constructor() { super('button'); } }
+  const constructors = {input: Input, textarea: Textarea, select: Select, button: Button};
   const body = new Element('body');
   const elements = new Map();
   for (const id of ['grid', 'grid-spacer', 'single', 'collections', 'empty', 'panel', 'stage', 'stage-msg',
-    'photo', 'video', 'rotate', 'trim', 'prev', 'next', 'toasts', 'modal-root']) {
+    'photo', 'video', 'rotate', 'trim', 'prev', 'next', 'toasts', 'modal-root',
+    'toolbar', 'preview-label', 'btn-grid', 'btn-single', 'btn-collections', 'btn-import', 'zoom-out', 'zoom-in',
+    'btn-date', 'btn-rescan', 'btn-undo', 'btn-panel', 'coll-rename', 'coll-delete', 'btn-cleanup',
+    'collection-select', 'collection-group', 'zoom-group', 'zoom-label', 'selection-actions',
+    'sel-count', 'scan-status', 'loading', 'loading-text', 'position', 'path']) {
     const element = new Element(id === 'video' ? 'video' : id === 'photo' ? 'img' : 'div');
     element.setAttribute('id', id);
     elements.set(id, element);
+    body.append(element);
+  }
+  for (const action of ['add', 'new', 'remove', 'panorama', 'export', 'delete', 'clear']) {
+    const element = new Element('button');
+    element.setAttribute('data-act', action);
+    element.dataset.act = action;
+    elements.set('act-' + action, element);
     body.append(element);
   }
   let timerId = 0;
   const documentEvents = new Element('document');
   const document = {
     body, fullscreenElement: null,
-    createElement: tag => new Element(tag),
+    createElement: tag => constructors[tag] ? new constructors[tag]() : new Element(tag),
     getElementById: id => descendants(body).find(node => node.id === id),
+    querySelectorAll: selector => body.querySelectorAll(selector),
+    querySelector: selector => body.querySelector(selector),
     addEventListener: (...args) => documentEvents.addEventListener(...args),
     removeEventListener: (...args) => documentEvents.removeEventListener(...args),
   };
@@ -137,7 +161,7 @@ async function browser() {
     localStorage: {getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)},
     ResizeObserver: class { observe() {} },
     Image: class extends Element { constructor() { super('img'); images.push(this); } },
-    HTMLTextAreaElement: Element, HTMLButtonElement: Element,
+    HTMLInputElement: Input, HTMLSelectElement: Select, HTMLTextAreaElement: Textarea, HTMLButtonElement: Button,
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, {fn, ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
     requestAnimationFrame(fn) { const id = ++timerId; timers.set(id, {fn, ms: 16}); return id; },
@@ -147,6 +171,10 @@ async function browser() {
       const handler = routes.get(`${call.method} ${url}`);
       let data;
       if (handler) data = await handler(call);
+      else if (url === '/api/status') data = startup || {state: 'ready', capabilities: capabilities(preview)};
+      else if (url === '/api/index') data = listing(null, []);
+      else if (url === '/api/undo') data = {undo: null};
+      else if (url === '/api/import') data = {job: null, token: 'import-token'};
       else if (url === '/api/fields') data = {predefined: [], seen: []};
       else if (url === '/api/collections') data = {collections: []};
       else if (url.startsWith('/api/prepare/')) data = {state: 'ready', codec: 'h264', url: '/prepared'};
@@ -167,10 +195,16 @@ async function browser() {
     return module.namespace;
   };
   const actions = await load('actions.js'), navigation = await load('navigation.js'), stateModule = await load('state.js');
-  (await load('grid.js')).initGrid();
   const single = await load('single.js');
-  single.initSingle();
-  actions.initActions();
+  if (boot) {
+    await load('app.js');
+    await nextTurn();
+  } else {
+    stateModule.state.capabilities = capabilities(preview);
+    (await load('grid.js')).initGrid();
+    single.initSingle();
+    actions.initActions();
+  }
   return {
     actions, navigation, single, ...stateModule, calls, images, load, elements, body,
     get: id => document.getElementById(id),
@@ -189,8 +223,421 @@ async function browser() {
     },
     messages: () => elements.get('toasts').textContent,
     modal: () => elements.get('modal-root'),
+    key: (key, extra = {}) => documentEvents.fire('keydown', {target: document.body, key, ...extra}),
   };
 }
+
+test('Preview boot hides editing and collection controls and shortcuts cannot invoke those workflows', async () => {
+  const h = await browser({preview: true, boot: true});
+  assert.equal(h.get('loading').hidden, true);
+  assert.equal(h.get('preview-label').hidden, false);
+  for (const id of ['btn-collections', 'collection-group', 'btn-cleanup']) assert.equal(h.get(id).hidden, true, id);
+  assert.equal(h.get('btn-import').hidden, true);
+  for (const name of ['add', 'new', 'remove', 'panorama', 'export']) {
+    assert.equal(h.elements.get('act-' + name).hidden, true, name);
+  }
+  h.seed([row('clip', 1, true)]);
+  h.emit('list');
+  h.navigation.setMode('single');
+  assert.equal(h.get('rotate').hidden, true);
+  assert.equal(h.get('trim').hidden, true);
+  const before = h.calls.length;
+  for (const key of ['r', 't', 'c', 'k']) await h.key(key);
+  await nextTurn();
+  assert.equal(h.state.mode, 'single');
+  assert.equal(h.calls.length, before);
+  assert.equal(h.modal().children.length, 0);
+  assert.match(h.messages(), /unavailable/);
+  assert.ok(!h.calls.some(call => call.url.startsWith('/api/collections')));
+  assert.ok(!h.calls.some(call => call.url.startsWith('/api/import')));
+  await h.key('Escape');
+  assert.equal(h.state.mode, 'grid');
+});
+
+test('first-run setup validates without changes, supports cancellation, and confirms once before normal boot', async () => {
+  const startup = {state: 'setup', setup_token: 'session-token', config_path: 'D:\\app\\config.json'};
+  const h = await browser({boot: true, startup});
+  assert.match(h.get('loading-text').textContent, /Set up your media library/);
+  assert.equal(h.state.capabilities, null);
+  h.get('setup-root').value = 'D:\\New library';
+  h.get('setup-create').checked = true;
+  assert.equal(button(h.get('loading-text'), 'Use this library').disabled, true);
+  const checked = {root: 'D:\\New library', empty: true, exists: false,
+    media_count: 0, collection_count: 0, revision: 'checked'};
+  h.route('POST', '/api/setup/validate', () => checked);
+  await button(h.get('loading-text'), 'Check folder').fire('click');
+  assert.equal(h.calls.filter(c => c.method === 'POST').length, 1);
+  assert.equal(button(h.get('loading-text'), 'Use this library').disabled, false);
+  assert.match(h.get('setup-summary').textContent, /No photos or videos will be moved/);
+  await button(h.get('loading-text'), 'Cancel').fire('click');
+  assert.match(h.get('loading-text').textContent, /No changes were made/);
+  assert.equal(h.calls.filter(c => c.url === '/api/setup').length, 0);
+  await button(h.get('loading-text'), 'Resume setup').fire('click');
+  assert.equal(h.get('setup-root').value, 'D:\\New library');
+  assert.equal(button(h.get('loading-text'), 'Use this library').disabled, true);
+  await button(h.get('loading-text'), 'Check folder').fire('click');
+  const saving = deferred();
+  h.route('POST', '/api/setup', () => saving.promise);
+  const confirm = button(h.get('loading-text'), 'Use this library');
+  const submit = confirm.fire('click');
+  await confirm.fire('click');
+  assert.equal(h.calls.filter(c => c.url === '/api/setup').length, 1);
+  assert.deepEqual(h.calls.find(c => c.url === '/api/setup').body,
+    {root: checked.root, create: true, revision: 'checked', token: 'session-token'});
+  h.route('GET', '/api/status', () => ({state: 'ready', capabilities: capabilities(false)}));
+  saving.resolve({started: true});
+  await submit;
+  await nextTurn();
+  assert.equal(h.get('loading').hidden, true);
+  assert.equal(h.state.capabilities.edit_metadata, true);
+});
+
+test('setup validation errors remain actionable and edits invalidate the checked destination', async () => {
+  const h = await browser({boot: true, startup: {state: 'setup', setup_token: 'token'}});
+  h.get('setup-root').value = 'D:\\Mixed';
+  h.route('POST', '/api/setup/validate', () => { throw new Error('Choose an empty library and import this folder.'); });
+  await button(h.get('loading-text'), 'Check folder').fire('click');
+  assert.match(h.get('setup-error').textContent, /import this folder/);
+  assert.equal(h.get('setup-root').disabled, false);
+  assert.equal(button(h.get('loading-text'), 'Use this library').disabled, true);
+  h.route('POST', '/api/setup/validate', () => ({root: 'D:\\Mixed', revision: 'r', empty: true}));
+  await button(h.get('loading-text'), 'Check folder').fire('click');
+  h.get('setup-root').value = 'D:\\Other';
+  await h.get('setup-root').fire('input');
+  assert.equal(button(h.get('loading-text'), 'Use this library').disabled, true);
+  assert.equal(h.calls.filter(c => c.url === '/api/setup').length, 0);
+});
+
+test('existing configuration problems show recovery instead of first-run reset', async () => {
+  const h = await browser({boot: true, startup: {
+    state: 'library_unavailable', error: 'Reconnect the drive.', config_path: 'D:\\app\\config.json', setup_token: 'token',
+  }});
+  assert.match(h.get('loading-text').textContent, /Library unavailable/);
+  assert.match(h.get('loading-text').textContent, /Reconnect the drive/);
+  assert.equal(h.get('setup-root'), undefined);
+  h.route('POST', '/api/setup/retry', () => ({started: true}));
+  h.route('GET', '/api/status', () => ({state: 'ready', capabilities: capabilities(false)}));
+  await button(h.get('loading-text'), 'Retry').fire('click');
+  await nextTurn();
+  assert.equal(h.get('loading').hidden, true);
+  assert.equal(h.calls.filter(c => c.url === '/api/setup').length, 0);
+});
+
+test('Preview action guards block edits, export and collection mutations even with stale selections', async () => {
+  const h = await browser({preview: true});
+  h.seed([row('A'), row('B')], 'trip');
+  h.state.collections = [{id: 'trip', name: 'Trip', count: 2}];
+  h.state.picked = new Set(['trip']);
+  h.state.selection = new Set(['A', 'B']);
+  await h.actions.changeDate({key: 'A'});
+  await h.actions.createPanorama();
+  await h.actions.createCollection(['A'], 'Trip');
+  await h.actions.addToCollection(['A']);
+  await h.actions.newCollectionFromSelection();
+  await h.actions.removeFromCollection();
+  await h.actions.renameCollection();
+  await h.actions.deleteCollection();
+  await h.actions.switchCollection('other');
+  h.state.mode = 'single';
+  await h.actions.rotateCurrent();
+  await h.actions.trimCurrent();
+  h.state.mode = 'collections';
+  assert.equal(h.actions.cleanupEligible(), false);
+  assert.equal(h.actions.exportEligible(), false);
+  await h.actions.cleanupCollections();
+  await h.actions.exportCollection();
+  await h.actions.deleteSelected();
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.modal().children.length, 0);
+  assert.match(h.messages(), /unavailable/);
+});
+
+test('Standard boot retains editing and collection controls', async () => {
+  const h = await browser({boot: true});
+  assert.equal(h.get('loading').hidden, true);
+  assert.equal(h.get('preview-label').hidden, true);
+  assert.equal(h.get('btn-collections').hidden, false);
+  assert.equal(h.get('collection-group').hidden, false);
+  h.seed([row('clip', 1, true)]);
+  h.emit('list');
+  h.navigation.setMode('single');
+  assert.equal(h.get('rotate').hidden, false);
+  assert.equal(h.get('trim').hidden, false);
+  assert.ok(h.calls.some(call => call.url === '/api/collections'));
+});
+
+test('Preview metadata inspection is text only, including structured values and missing sidecars', async () => {
+  const h = await browser({preview: true});
+  h.seed([row('A'), row('B')]);
+  h.route('GET', '/api/item/A', () => ({
+    ...detail('A'), location: {lat: -27.47, lon: 153.02}, meta: {
+      title: 'A', description: 'Caption', tags: ['Holiday'], people: ['Alice'], place: 'Our beach',
+      custom: '<b>literal text</b>', import_info: [{original_filename: 'old.jpg'}],
+    },
+  }));
+  h.route('GET', '/api/item/B', () => ({...detail('B'), meta: null}));
+  (await h.load('panel.js')).initPanel();
+  await h.runTimers(120);
+  assert.ok(!h.get('panel').textContent.includes('Change date and time'));
+  const defaultRows = h.get('panel').querySelectorAll('.p-row').map(node => node.textContent);
+  await button(h.get('panel'), 'View metadata').fire('click');
+  for (const text of defaultRows) {
+    assert.ok(h.get('panel').querySelectorAll('.p-row').some(node => node.textContent === text), text);
+  }
+  assert.match(h.get('panel').textContent, /Caption/);
+  assert.match(h.get('panel').textContent, /Taken/);
+  assert.match(h.get('panel').textContent, /FileA\.jpg/);
+  assert.doesNotMatch(h.get('panel').textContent, /sidecar|\.json/i);
+  assert.match(h.get('panel').textContent, /<b>literal text<\/b>/);
+  assert.match(h.get('panel').textContent, /old\.jpg/);
+  assert.equal(h.get('panel').querySelectorAll('textarea').length, 0);
+  assert.equal(h.get('panel').querySelectorAll('input').length, 1); // only the All metadata checkbox
+  assert.equal(h.get('panel').querySelectorAll('button').length, 0);
+  h.navigation.setCurrent(1);
+  await h.runTimers(120);
+  assert.match(h.get('panel').textContent, /All metadata/);
+  assert.doesNotMatch(h.get('panel').textContent, /View metadata|No saved metadata/);
+  assert.equal(h.get('panel').querySelectorAll('input').length, 1);
+  assert.equal(h.get('panel').querySelectorAll('textarea').length, 0);
+  assert.equal(h.get('panel').querySelectorAll('button').length, 0);
+  assert.deepEqual(h.calls.map(call => call.url), ['/api/item/A', '/api/item/B']);
+});
+
+for (const preview of [true, false]) test(`${preview ? 'Preview' : 'Standard'} keeps Camera visible and shows technical photo details only in All metadata`, async () => {
+  const h = await browser({preview});
+  h.seed([row('A'), row('B')]);
+  const embedded = {
+    description: 'Embedded description', camera_make: 'Example', camera_model: 'Example Camera',
+    lens: 'Example Lens', width: 20, height: 40, aperture: 2.8, exposure_time: 0.008, iso: 200, focal_length: 50,
+  };
+  h.route('GET', '/api/item/A', () => ({...detail('A'), meta: null, embedded}));
+  h.route('GET', '/api/item/B', () => ({...detail('B'), meta: {description: 'Saved description'}, embedded}));
+  (await h.load('panel.js')).initPanel();
+  await h.runTimers(120);
+  const text = h.get('panel').textContent;
+  const technical = ['Example Lens', '20 x 40 pixels', 'f/2.8', '1/125 s', 'ISO200', '50 mm'];
+  for (const value of ['Embedded description', 'Example Camera']) assert.ok(text.includes(value), value);
+  for (const value of technical) assert.ok(!text.includes(value), value);
+  assert.ok(!text.includes('Example Example Camera'));
+  assert.match(text, /All metadata/);
+  assert.doesNotMatch(text, /sidecar|\.json/i);
+  assert.equal(h.get('panel').querySelectorAll('input').length, 1);
+  assert.equal(h.get('panel').querySelectorAll('textarea').length, 0);
+  const toggle = h.get('panel').querySelector('input[type=checkbox]');
+  toggle.checked = true;
+  await toggle.fire('change');
+  for (const value of ['Example Camera', ...technical]) {
+    assert.ok(h.get('panel').textContent.includes(value), value);
+  }
+  assert.equal(h.get('panel').querySelectorAll('input').length, 1);
+  assert.equal(h.get('panel').querySelectorAll('textarea').length, 0);
+  assert.equal(h.get('panel').querySelectorAll('select').length, 0);
+  assert.match(h.get('panel').textContent, /Taken/);
+  assert.match(h.get('panel').textContent, /FileA\.jpg/);
+  if (preview) assert.equal(h.get('panel').querySelectorAll('button').length, 0);
+  else button(h.get('panel'), 'Edit metadata');
+  const reset = h.get('panel').querySelector('input[type=checkbox]');
+  reset.checked = false;
+  await reset.fire('change');
+  for (const value of technical) assert.ok(!h.get('panel').textContent.includes(value), value);
+  h.navigation.setCurrent(1);
+  await h.runTimers(120);
+  assert.match(h.get('panel').textContent, /Saved description/);
+  assert.doesNotMatch(h.get('panel').textContent, /Embedded description/);
+  assert.deepEqual(h.calls.filter(call => call.url.startsWith('/api/item/')).map(call => call.url),
+    ['/api/item/A', '/api/item/B']);
+  assert.ok(h.calls.every(call => call.method === 'GET'));
+});
+
+for (const expanded of [false, true]) test(`metadata Save and Cancel return to read-only while All metadata stays ${expanded ? 'checked' : 'unchecked'}`, async () => {
+  const h = await browser();
+  h.seed([row('A')]);
+  const original = {...detail('A', 'Original title'), meta: {
+    title: 'Original title', description: 'Caption', custom: {keep: true},
+  }, embedded: {camera_model: 'Phone', width: 40, height: 20}};
+  h.route('GET', '/api/item/A', () => original);
+  h.route('PUT', '/api/item/A/meta', () => ({...original, meta: {...original.meta, title: 'Saved title'}}));
+  (await h.load('panel.js')).initPanel();
+  await h.runTimers(120);
+  if (expanded) {
+    const toggle = h.get('panel').querySelector('input[type=checkbox]');
+    toggle.checked = true;
+    await toggle.fire('change');
+  }
+  assert.equal(h.get('panel').querySelectorAll('input').length, 1);
+  await button(h.get('panel'), 'Edit metadata').fire('click');
+  assert.equal(h.get('panel').querySelector('input[type=checkbox]').disabled, true);
+  h.get('panel').querySelectorAll('input').find(node => node.value === 'Original title').value = 'Discarded draft';
+  const discardedSave = button(h.get('panel'), 'Save');
+  await button(h.get('panel'), 'Cancel').fire('click');
+  await discardedSave.fire('click');
+  assert.equal(h.calls.filter(call => call.method === 'PUT').length, 0);
+  assert.match(h.get('panel').textContent, /Original title/);
+  assert.doesNotMatch(h.get('panel').textContent, /Discarded draft/);
+  assert.equal(h.get('panel').querySelectorAll('input').length, 1);
+  assert.equal(h.get('panel').querySelector('input[type=checkbox]').checked, expanded);
+  assert.equal(h.get('panel').querySelector('input[type=checkbox]').disabled, false);
+  await button(h.get('panel'), 'Edit metadata').fire('click');
+  h.get('panel').querySelectorAll('input').find(node => node.value === 'Original title').value = 'Saved title';
+  await button(h.get('panel'), 'Save').fire('click');
+  assert.equal(h.calls.filter(call => call.method === 'PUT').length, 1);
+  assert.match(h.get('panel').textContent, /Saved title/);
+  assert.equal(h.get('panel').querySelectorAll('input').length, 1);
+  assert.equal(h.get('panel').querySelectorAll('textarea').length, 0);
+  assert.equal(h.get('panel').querySelector('input[type=checkbox]').checked, expanded);
+  assert.equal(h.get('panel').textContent.includes('Dimensions'), expanded);
+  button(h.get('panel'), 'Edit metadata');
+});
+
+test('failed metadata save keeps the draft editable and unchanged Save exits without a write', async () => {
+  const h = await browser();
+  h.seed([row('A')]);
+  h.route('GET', '/api/item/A', () => detail('A', 'Original'));
+  h.route('PUT', '/api/item/A/meta', () => { throw new Error('Metadata could not be saved'); });
+  (await h.load('panel.js')).initPanel();
+  await h.runTimers(120);
+  await button(h.get('panel'), 'Edit metadata').fire('click');
+  await button(h.get('panel'), 'Save').fire('click');
+  assert.equal(h.calls.filter(call => call.method === 'PUT').length, 0);
+  assert.equal(h.get('panel').querySelectorAll('input').length, 1);
+  await button(h.get('panel'), 'Edit metadata').fire('click');
+  h.get('panel').querySelectorAll('input').find(node => node.value === 'Original').value = 'Draft';
+  await button(h.get('panel'), 'Save').fire('click');
+  assert.match(h.messages(), /Metadata could not be saved/);
+  assert.equal(button(h.get('panel'), 'Save').disabled, false);
+  assert.equal(button(h.get('panel'), 'Cancel').disabled, false);
+  assert.ok(h.get('panel').querySelectorAll('input').some(node => node.value === 'Draft'));
+  await button(h.get('panel'), 'Cancel').fire('click');
+  assert.match(h.get('panel').textContent, /Original/);
+});
+
+test('Preview delete and Undo refresh the grid without requesting collections', async () => {
+  const h = await browser({preview: true});
+  h.seed([row('A')]);
+  h.route('POST', '/api/delete', () => ({deleted: ['A'], errors: [], undo: {label: 'Deleted A', count: 1}}));
+  h.route('POST', '/api/undo', () => ({
+    restored: {photos: ['A'], collections: []}, errors: [], undo: null, label: 'Deleted A',
+  }));
+  h.route('GET', '/api/index', () => listing(null, [row('A')]));
+  await h.actions.deleteSelected();
+  assert.equal(h.state.items.length, 0);
+  assert.equal(h.state.undo.count, 1);
+  await h.actions.undoDelete();
+  assert.equal(h.state.items[0].key, 'A');
+  assert.equal(h.state.undo, null);
+  assert.deepEqual(h.calls.map(call => call.url), ['/api/delete', '/api/undo', '/api/index']);
+});
+
+const importJob = (state, extra = {}) => ({
+  id: 'a'.repeat(32), state, source: 'D:\\Camera', destination: 'D:\\Library\\Media',
+  phase: 'Import progress', done: 0, total: 2, committed: 0,
+  preflight: {supported: 2, unsupported: 1, cloud_only: 1, bytes: 2048, available_bytes: 4096},
+  counts: {imported: 0, merged: 0, already_imported: 0, skipped: 0, needs_review: 0, failed: 0},
+  issues: [], issues_total: 0, duplicate_count: 1000, date_changes: 20,
+  first_duplicate: {existing: {file: 'existing.jpg', title: 'Existing'},
+    incoming: {file: 'incoming.jpg', title: 'Incoming'}}, ...extra,
+});
+
+test('Standard empty grid offers Import and one batch preference/date choice after copy preflight', async () => {
+  const h = await browser({boot: true});
+  assert.equal(h.get('btn-import').hidden, false);
+  const imports = await h.load('imports.js');
+  const closed = imports.openImport();
+  await nextTurn();
+  h.get('import-source').value = 'D:\\Camera';
+  h.route('POST', '/api/import', () => importJob('scanning'));
+  await button(h.modal(), 'Scan source').fire('click');
+  assert.equal(h.calls.filter(c => c.method === 'POST' && c.url === '/api/import').length, 1);
+  h.route('GET', '/api/import/' + 'a'.repeat(32), () => importJob('preflight'));
+  await h.runTimers(500);
+  assert.match(h.modal().textContent, /2 supported/);
+  assert.match(h.modal().textContent, /1 cloud-only/);
+  assert.match(h.modal().textContent, /Originals remain unchanged/);
+  h.route('POST', '/api/import/' + 'a'.repeat(32) + '/continue', () => importJob('awaiting_preference'));
+  await button(h.modal(), 'Copy to library').fire('click');
+  const firstContinue = h.calls.find(c => c.url.endsWith('/continue'));
+  assert.deepEqual(firstContinue.body, {allow_download: false, token: 'import-token'});
+  assert.match(h.modal().textContent, /every duplicate/);
+  assert.match(h.modal().textContent, /Missing values are always preserved/);
+  assert.match(h.modal().textContent, /20 possible capture-date/);
+  h.get('import-preference').value = 'incoming';
+  const dates = h.modal().querySelectorAll('input').at(-1);
+  dates.checked = true;
+  h.route('GET', '/api/import/' + 'a'.repeat(32), () => importJob('awaiting_preference'));
+  await h.runTimers(500);
+  assert.equal(h.get('import-preference').value, 'incoming');
+  assert.equal(dates.checked, true);
+  h.route('GET', '/api/index', () => listing(null, []));
+  h.route('POST', '/api/import/' + 'a'.repeat(32) + '/continue', () =>
+    importJob('completed', {committed: 2, counts: {imported: 1, merged: 1}}));
+  await button(h.modal(), 'Continue import').fire('click');
+  const writes = h.calls.filter(c => c.url.endsWith('/continue'));
+  assert.equal(writes.length, 2); // copy approval plus one preference for all duplicates
+  assert.deepEqual(writes[1].body, {
+    token: 'import-token', allow_download: false, prefer: 'incoming', update_dates: true,
+  });
+  assert.match(h.modal().textContent, /1 imported/);
+  assert.match(h.modal().textContent, /1 merged/);
+  await button(h.modal(), 'Close').fire('click');
+  await closed;
+});
+
+test('Import reconnect reads status instead of repeating a lost start request and closing only stops polling', async () => {
+  const h = await browser();
+  h.seed([row('A')]);
+  const imports = await h.load('imports.js');
+  await imports.initImport();
+  const closed = imports.openImport();
+  await nextTurn();
+  h.get('import-source').value = 'D:\\Camera';
+  h.route('POST', '/api/import', () => { throw new Error('Connection lost after starting import'); });
+  await button(h.modal(), 'Scan source').fire('click');
+  assert.match(h.modal().textContent, /Connection lost/);
+  h.route('GET', '/api/import', () => ({job: importJob('planning'), token: 'new-token'}));
+  await button(h.modal(), 'Retry').fire('click');
+  assert.match(h.modal().textContent, /Checking for duplicates|Import progress/);
+  assert.equal(h.calls.filter(c => c.method === 'POST' && c.url === '/api/import').length, 1);
+  await button(h.modal(), 'Close').fire('click');
+  await closed;
+  const count = h.calls.length;
+  await h.runTimers(500);
+  assert.equal(h.calls.length, count);
+  const reopened = imports.openImport();
+  await nextTurn();
+  assert.match(h.modal().textContent, /Import progress/);
+  h.route('POST', '/api/import/' + 'a'.repeat(32) + '/cancel', () => importJob('cancelled'));
+  await button(h.modal(), 'Cancel import').fire('click');
+  assert.deepEqual(h.calls.find(c => c.url.endsWith('/cancel')).body, {token: 'new-token'});
+  await button(h.modal(), 'Close').fire('click');
+  await reopened;
+});
+
+test('Import offers explicit recovery and late completion cannot override later navigation', async () => {
+  const h = await browser();
+  h.seed([row('A'), row('B')]);
+  h.route('GET', '/api/import', () => ({job: importJob('interrupted'), token: 'import-token'}));
+  const imports = await h.load('imports.js');
+  await imports.initImport();
+  const closed = imports.openImport();
+  await nextTurn();
+  assert.match(h.modal().textContent, /recover safely/);
+  assert.ok(!h.modal().textContent.includes('Cancel import'));
+  const summaries = deferred();
+  h.route('GET', '/api/collections', () => summaries.promise);
+  h.route('POST', '/api/import/' + 'a'.repeat(32) + '/resume', () =>
+    importJob('completed', {committed: 1, counts: {imported: 1}}));
+  const resuming = button(h.modal(), 'Resume import').fire('click');
+  await nextTurn();
+  h.navigation.setCurrent(1);
+  h.navigation.setMode('single');
+  summaries.resolve({collections: []});
+  await resuming;
+  assert.equal(h.state.items[h.state.cur].key, 'B');
+  assert.equal(h.state.mode, 'single');
+  assert.ok(!h.calls.some(c => c.url === '/api/index'));
+  await button(h.modal(), 'Close').fire('click');
+  await closed;
+});
 
 test('date editor uses the original wall clock and follows the renamed item after saving', async () => {
   const h = await browser();
@@ -327,6 +774,8 @@ test('metadata sessions invalidate immediately and cannot save an old draft to t
   assert.equal(h.calls.filter(call => call.method === 'PUT').length, 0);
   bDetails.resolve(detail('B'));
   await loading;
+  assert.equal(h.get('panel').querySelectorAll('input').length, 1);
+  await button(h.get('panel'), 'Edit metadata').fire('click');
   h.get('panel').querySelectorAll('input').find(node => node.value === 'B').value = 'Draft from B';
   const save = button(h.get('panel'), 'Save');
   const firstSave = save.fire('click');
@@ -339,7 +788,9 @@ test('metadata sessions invalidate immediately and cannot save an old draft to t
   await firstSave;
   assert.match(h.get('panel').textContent, /Loading details/);
   await h.runTimers(120);
-  assert.ok(h.get('panel').querySelectorAll('input').some(node => node.value === 'A'));
+  assert.match(h.get('panel').textContent, /A/);
+  assert.equal(h.get('panel').querySelectorAll('input').length, 1);
+  button(h.get('panel'), 'Edit metadata');
 });
 
 for (const existing of [false, true]) test(`location ${existing ? 'edits' : 'additions'} validate coordinates and offer place`, async () => {
@@ -364,7 +815,7 @@ for (const existing of [false, true]) test(`location ${existing ? 'edits' : 'add
     existing ? node.children[0].textContent === 'location' : node.children[0].value === 'location');
   const control = field.children[1];
   if (existing) assert.equal(control.value, '-27.47, 153.02');
-  for (const invalid of ['Beach', '{"lat":10,"lon":20}', '91, 0', '0, -181', 'NaN, 0', '']) {
+  for (const invalid of ['Beach', '{"lat":10,"lon":20}', '91, 0', '0, -181', 'NaN, 0', ...(existing ? [''] : [])]) {
     control.value = invalid;
     await button(h.get('panel'), 'Save').fire('click');
     assert.equal(h.calls.filter(call => call.method === 'PUT').length, 0);
@@ -406,12 +857,14 @@ for (const noSidecar of [false, true]) test(`blank default place is not saved ($
   (await h.load('panel.js')).initPanel();
   await h.runTimers(120);
   await button(h.get('panel'), 'Edit metadata').fire('click');
-  const place = h.get('panel').querySelectorAll('.field').find(node => node.children[0].textContent === 'place');
   await button(h.get('panel'), 'Save').fire('click');
   assert.equal(h.calls.filter(call => call.method === 'PUT').length, 0);
+  await button(h.get('panel'), 'Edit metadata').fire('click');
+  const place = h.get('panel').querySelectorAll('.field').find(node => node.children[0].textContent === 'place');
   place.children[1].value = ' \t ';
   await button(h.get('panel'), 'Save').fire('click');
   assert.equal(h.calls.filter(call => call.method === 'PUT').length, 0);
+  await button(h.get('panel'), 'Edit metadata').fire('click');
   const picker = h.get('panel').querySelector('select');
   picker.value = 'notes';
   await picker.fire('change');

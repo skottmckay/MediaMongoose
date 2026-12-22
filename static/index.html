@@ -9,6 +9,7 @@
 </head>
 <body>
 <header id="toolbar">
+  <span id="preview-label" title="View, inspect metadata, delete and undo deletion only" hidden>Preview</span>
   <div class="group" id="collection-group">
     <select id="collection-select" title="Show every photo, or just one collection"></select>
     <button id="coll-rename" class="icon-btn" title="Rename this collection" hidden></button>
@@ -25,6 +26,7 @@
     <button id="zoom-in" class="icon-btn" title="Larger thumbnails (+, or Ctrl/Command+wheel)"></button>
   </div>
   <button id="btn-date" title="Go to a year, month or day (J)"></button>
+  <button id="btn-import" title="Import photos and videos into the library" hidden></button>
   <div class="group" id="selection-actions" hidden>
     <span id="sel-count"></span>
     <button data-act="add" title="Add the selection to a collection (C)"></button>

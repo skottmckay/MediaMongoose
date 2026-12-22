@@ -37,6 +37,7 @@ input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px s
 #sel-count { color: var(--accent); font-weight: 600; white-space: nowrap; }
 @media (max-width: 1500px) { #selection-actions .lbl { display: none; } }
 #scan-status { color: var(--muted); }
+#preview-label { color: var(--muted); font-weight: 600; }
 
 #main { display: flex; min-height: 0; }
 #content { flex: 1; position: relative; min-width: 0; }
@@ -111,6 +112,14 @@ body.mode-collections #panel { display: none; }
 .check-row input { margin-top: 3px; }
 #empty, #loading { display: grid; place-items: center; color: var(--muted); text-align: center; background: var(--bg); }
 #loading { z-index: 5; }
+body.starting-library #toolbar, body.starting-library #panel, body.starting-library #statusbar { visibility: hidden; }
+body.starting-library #panel { display: none; }
+body.starting-library #loading { overflow-y: auto; padding: 20px; }
+.setup { width: min(520px, 85vw); text-align: left; color: var(--text); }
+.setup h2 { margin-top: 0; }
+.setup input[type=text] { width: 100%; margin: 6px 0 14px; }
+.setup-error { color: var(--danger); overflow-wrap: anywhere; }
+.setup-path { overflow-wrap: anywhere; }
 
 #panel { width: 340px; flex: none; background: var(--bg2); border-left: 1px solid var(--line); overflow-y: auto;
   padding: 12px 14px 20px; }
@@ -121,6 +130,7 @@ body.mode-collections #panel { display: none; }
 .p-title { font-size: 18px; font-weight: 600; margin: 4px 0 6px; word-break: break-word; }
 .p-title.none { color: var(--muted); font-weight: 400; font-style: italic; }
 .p-desc { white-space: pre-wrap; margin: 0 0 12px; color: #cfd3d9; }
+.metadata-value { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 12px; }
 .p-row { margin: 10px 0; }
 .p-row .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; }
 .p-row .note { color: var(--muted); font-size: 12px; }
@@ -172,6 +182,20 @@ a:hover { text-decoration: underline; }
 .trim-fields input[type=text] { font-variant-numeric: tabular-nums; }
 .modal .trim-error { color: var(--danger); margin: 0; }
 .modal .export-error { color: var(--danger); overflow-wrap: anywhere; }
+.import-workflow { overflow-y: auto; min-height: 0; }
+.import-workflow h3 { margin: 12px 0 8px; font-size: 14px; }
+.import-workflow .import-error { color: var(--danger); overflow-wrap: anywhere; }
+.import-path, .import-issues { overflow-wrap: anywhere; }
+.import-stage > input, .import-stage > select { width: 100%; margin: 6px 0 12px; }
+.import-stage .check-row { margin-top: 12px; }
+.import-counts { font-variant-numeric: tabular-nums; }
+.import-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.import-duplicate { padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+  overflow-wrap: anywhere; white-space: pre-wrap; }
+.import-duplicate h3 { margin-top: 0; }
+.import-duplicate div + div { margin-top: 5px; }
+.import-issues ul { padding-left: 20px; }
+@media (max-width: 560px) { .import-pair { grid-template-columns: minmax(0, 1fr); } }
 .panorama-error { white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; }
 .picker-list { overflow-y: auto; margin-top: 8px; max-height: 50vh; border: 1px solid var(--line); border-radius: var(--radius); }
 .picker-item { padding: 7px 10px; display: flex; justify-content: space-between; gap: 12px; cursor: pointer; }

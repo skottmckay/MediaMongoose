@@ -142,9 +142,28 @@ class ProgramDiscoveryTests(unittest.TestCase):
     def test_windows_does_not_search_macos_locations(self):
         with mock.patch.object(programs.sys, "platform", "win32"), \
                 mock.patch.object(programs.shutil, "which", return_value=None), \
-                mock.patch.object(programs.os.path, "isfile") as is_file:
+                mock.patch.object(programs.os.path, "isfile", return_value=False) as is_file:
             self.assertIsNone(programs.find("ffmpeg"))
-        is_file.assert_not_called()
+        self.assertTrue(all("/opt/" not in call.args[0] and "/usr/" not in call.args[0]
+                            for call in is_file.call_args_list))
+
+    def test_windows_gui_finds_winget_video_tools_without_a_shell_path(self):
+        expected = os.path.join(r"C:\Local", "Microsoft", "WinGet", "Links", "ffmpeg.exe")
+        with mock.patch.object(programs.sys, "platform", "win32"), \
+                mock.patch.dict(programs.os.environ, {"LOCALAPPDATA": r"C:\Local"}), \
+                mock.patch.object(programs.shutil, "which", return_value=None), \
+                mock.patch.object(programs.os.path, "isfile", side_effect=lambda path: path == expected), \
+                mock.patch.object(programs.os, "access", return_value=True):
+            self.assertEqual(programs.find("ffmpeg"), expected)
+
+    def test_frozen_windows_tools_do_not_spawn_console_windows(self):
+        with mock.patch.object(programs.sys, "platform", "win32"), \
+                mock.patch.object(programs.sys, "frozen", True, create=True), \
+                mock.patch.object(programs.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True):
+            self.assertEqual(programs.subprocess_options(), {"creationflags": 0x08000000})
+        with mock.patch.object(programs.sys, "platform", "darwin"), \
+                mock.patch.object(programs.sys, "frozen", True, create=True):
+            self.assertEqual(programs.subprocess_options(), {})
 
 
 if __name__ == "__main__":

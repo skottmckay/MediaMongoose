@@ -1,4 +1,4 @@
-import {state, on, emit, current} from './state.js';
+import {state, on, emit, current, can} from './state.js';
 import {api} from './api.js';
 import {el, icon, toast, fmtFull, fmtSize} from './ui.js';
 import {loadDetail, setDetail, invalidateAll} from './detail.js';
@@ -12,6 +12,7 @@ const MULTILINE = new Set(['description', 'notes', 'comments']);
 const KINDS = {tags: 'list', people: 'list', location: 'latlon'};
 const PLACEHOLDERS = {list: 'comma, separated', latlon: 'latitude, longitude (e.g. 49.2827, -123.1207)'};
 let panel, shownKey = null, shownVersion = null, detail = null, timer = 0, ticket = 0, allMeta = false, fieldInfo = null;
+let editing = false;
 
 export function initPanel() {
   panel = document.getElementById('panel');
@@ -21,7 +22,11 @@ export function initPanel() {
   on('rotated', () => schedule(true));
   on('opened', () => { invalidateAll(); schedule(true); });
   on('panel', applyOpen);
-  refreshFields();
+  on('capabilities', () => {
+    if (can('edit_metadata')) refreshFields();
+    schedule(true);
+  });
+  if (can('edit_metadata')) refreshFields();
   applyOpen();
 }
 
@@ -36,6 +41,7 @@ function schedule(force = false) {
   clearTimeout(timer);
   const mine = ++ticket;
   shownKey = shownVersion = detail = null;
+  editing = false;
   panel.replaceChildren(el('p', {class: 'hint'}, item ? 'Loading details…' : 'Nothing to show.'));
   if (!state.panel) return;
   timer = setTimeout(() => load(item && {key: item.key, ver: item.ver}, mine), 120);
@@ -58,9 +64,14 @@ async function load(item, mine) {
 function render() {
   const mine = ++ticket;
   const head = el('div', {class: 'panel-head'}, el('span', {}, 'Details'),
-    el('label', {}, el('input', {type: 'checkbox', checked: allMeta, onchange: e => { allMeta = e.target.checked; render(); }}),
+    el('label', {},
+      el('input', {type: 'checkbox', checked: allMeta, disabled: editing, onchange: e => {
+        if (editing) return;
+        allMeta = e.target.checked;
+        render();
+      }}),
       'All metadata'));
-  panel.replaceChildren(head, allMeta ? editor(detail, shownKey, mine) : summary(detail));
+  panel.replaceChildren(head, editing && can('edit_metadata') ? editor(detail, shownKey, mine) : summary(detail));
   panel.scrollTop = 0;
 }
 
@@ -69,19 +80,43 @@ function render() {
 const asList = v => Array.isArray(v) ? v.map(String) : typeof v === 'string' && v.trim() ? v.split(',').map(s => s.trim()).filter(Boolean) : [];
 const row = (label, ...content) => el('div', {class: 'p-row'}, el('div', {class: 'label'}, label), ...content);
 const chips = (list, extra = {}) => el('div', {class: 'chips'}, list.map(t => el('span', {class: 'chip' + (extra.link ? ' link' : ''), ...(extra.attrs?.(t) || {})}, extra.text ? extra.text(t) : t)));
+const metadataEntries = d => Object.entries(d.meta || {}).filter(([, value]) => value != null
+  && (typeof value !== 'string' || value.trim())
+  && (typeof value !== 'object' || Object.keys(value).length));
+
+function embeddedRows(d, technical = false) {
+  const e = d.embedded || {}, rows = [];
+  const make = e.camera_make || '', model = e.camera_model || '';
+  const camera = model.toLowerCase().startsWith(make.toLowerCase()) ? model : [make, model].filter(Boolean).join(' ');
+  if (camera) rows.push(row('Camera', camera));
+  if (!technical) return rows;
+  if (e.lens) rows.push(row('Lens', e.lens));
+  if (e.width && e.height) rows.push(row('Dimensions', `${e.width} x ${e.height} pixels`));
+  if (e.exposure_time) {
+    const reciprocal = Math.round(1 / e.exposure_time);
+    const exposure = e.exposure_time < 1 && Math.abs(1 / e.exposure_time - reciprocal) < 0.01
+      ? `1/${reciprocal}` : String(e.exposure_time);
+    rows.push(row('Exposure', `${exposure} s`));
+  }
+  if (e.aperture) rows.push(row('Aperture', `f/${e.aperture}`));
+  if (e.iso) rows.push(row('ISO', String(e.iso)));
+  if (e.focal_length) rows.push(row('Focal length', `${e.focal_length} mm`));
+  return rows;
+}
 
 function summary(d) {
   const m = d.meta || {};
   const title = typeof m.title === 'string' ? m.title.trim() : '';
   const out = [el('div', {class: 'p-title' + (title ? '' : ' none')}, title || 'No title')];
-  if (m.description) out.push(el('p', {class: 'p-desc'}, String(m.description)));
+  const description = m.description ?? d.embedded?.description;
+  if (description) out.push(el('p', {class: 'p-desc'}, String(description)));
 
   const offset = d.date.match(/(?:Z|[+-]\d{2}:\d{2})$/)?.[0];
   out.push(row('Taken', fmtFull(d.date),
     el('div', {class: 'note'}, offset ? `UTC offset: ${offset === 'Z' ? '+00:00 (Z)' : offset}`
       : 'Timezone unknown (local clock only).'),
     d.inferred ? el('div', {class: 'note'}, `Approximate: worked out from the ${DATE_SOURCES[d.date_source] || d.date_source}.`) : null,
-    el('div', {}, el('button', {onclick: () => emit('change-date', d)}, 'Change date and time'))));
+    can('change_date') ? el('div', {}, el('button', {onclick: () => emit('change-date', d)}, 'Change date and time')) : null));
 
   const loc = d.location;
   const place = (typeof m.place === 'string' && m.place.trim()) || d.place;
@@ -93,18 +128,30 @@ function summary(d) {
   } else if (place) {
     out.push(row('Location', place));
   }
+  out.push(...embeddedRows(d, allMeta));
 
   const tags = asList(m.tags), people = asList(m.people);
   if (tags.length) out.push(row('Tags', chips(tags)));
   if (people.length) out.push(row('People', chips(people)));
-  if (d.collections?.length) {
+  if (can('collections') && d.collections?.length) {
     out.push(row('Collections', chips(d.collections, {link: true, text: c => c.name,
       attrs: c => ({title: 'Show this collection', onclick: () => emit('open-collection', c.id)})})));
   }
   out.push(row('File', el('div', {}, d.rel.split(/[\\/]/).pop()), el('div', {class: 'note'}, `${d.root} · ${fmtSize(d.size)}`),
     d.local ? null : el('div', {class: 'note'}, 'Cloud original; opening it or generating an uncached thumbnail may download it.')));
-  out.push(el('div', {class: 'editor-actions'},
-    el('button', {onclick: () => { allMeta = true; render(); }}, icon('edit', 14), ' Edit metadata')));
+  if (allMeta) {
+    const summarized = new Set(['title', 'description', 'tags', 'people', 'place', 'file', 'date_taken']);
+    out.push(...Object.entries(m).filter(([name]) => !summarized.has(name)).map(([name, value]) => row(name,
+      el('pre', {class: 'metadata-value'}, typeof value === 'string' ? value : JSON.stringify(value, null, 2)))));
+  }
+  if (can('edit_metadata')) out.push(el('div', {class: 'editor-actions'},
+    el('button', {onclick: () => {
+      if (!can('edit_metadata')) return;
+      editing = true;
+      render();
+    }}, icon('edit', 14), ' Edit metadata')));
+  else if (!allMeta && metadataEntries(d).length) out.push(el('div', {class: 'editor-actions'},
+    el('button', {onclick: () => { allMeta = true; render(); }}, icon('info', 14), ' View metadata')));
   return el('div', {}, out);
 }
 
@@ -196,7 +243,7 @@ function newRow(name, kindOf, onName) {
 const refreshFields = () => api('/api/fields').then(info => fieldInfo = info).catch(() => fieldInfo || {predefined: [], seen: []});
 
 function editor(d, key, mine) {
-  let saving = false, saveButton;
+  let saving = false, saveButton, cancelButton;
   const meta = d.meta || {}, locked = new Set(d.readonly || []);
   const rows = [], fresh = [];
   const fields = el('div'), added = el('div');
@@ -236,7 +283,7 @@ function editor(d, key, mine) {
   };
 
   const save = async () => {
-    if (saving || mine !== ticket || current()?.key !== key) return;
+    if (!editing || !can('edit_metadata') || saving || mine !== ticket || current()?.key !== key) return;
     const set = {}, remove = [];
     try {
       for (const r of rows) {
@@ -262,32 +309,44 @@ function editor(d, key, mine) {
     } catch (e) {
       return toast(e.message, {error: true});
     }
-    if (!Object.keys(set).length && !remove.length) return toast('Nothing changed');
+    if (!Object.keys(set).length && !remove.length) {
+      editing = false;
+      render();
+      return toast('Nothing changed');
+    }
     saving = true;
-    saveButton.disabled = true;
+    saveButton.disabled = cancelButton.disabled = true;
     try {
       const data = await api(`/api/item/${key}/meta`, {method: 'PUT', body: {set, remove}});
       setDetail(key, data);
       await refreshFields();
-      if (mine === ticket && current()?.key === key) { detail = data; render(); }
+      if (mine === ticket && current()?.key === key) {
+        detail = data;
+        editing = false;
+        render();
+      }
       toast('Metadata saved');
     } catch (e) {
       toast(e.message, {error: true});
     } finally {
       saving = false;
-      saveButton.disabled = false;
+      saveButton.disabled = cancelButton.disabled = false;
     }
   };
 
   const root = el('div', {},
-    el('p', {class: 'hint'}, d.meta ? 'Saved to the .json file next to the photo.'
-      : 'This photo has no metadata file yet; saving creates one next to it.'),
+    el('p', {class: 'hint'}, 'Changes are saved with this item. The original photo or video is not modified.'),
+    ...embeddedRows(d, true),
     fields, added,
     el('div', {class: 'add-field'}, picker, el('button', {onclick: addField}, 'Add'), datalist),
     el('div', {class: 'editor-actions'},
       saveButton = el('button', {class: 'primary', onclick: save}, 'Save'),
       el('button', {onclick: () => emit('change-date', d)}, 'Change date and time'),
-      el('button', {onclick: () => { allMeta = false; render(); }}, 'Cancel')),
+      cancelButton = el('button', {onclick: () => {
+        if (saving || mine !== ticket) return;
+        editing = false;
+        render();
+      }}, 'Cancel')),
     el('p', {class: 'hint'}, 'Ctrl/Command+Enter saves. Unsaved edits are dropped when you move to another photo.'));
   root.addEventListener('keydown', e => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }

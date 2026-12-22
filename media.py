@@ -283,7 +283,7 @@ class Media:
         for seek in ("1", "0"):
             proc = subprocess.run([self.ffmpeg, "-v", "error", "-y", "-ss", seek, "-i", path, "-frames:v", "1",
                                    "-vf", scale, "-c:v", "mjpeg", "-q:v", "4", "-f", "image2", out],
-                                  capture_output=True)
+                                  capture_output=True, **programs.subprocess_options())
             if proc.returncode == 0 and os.path.exists(out) and os.path.getsize(out):
                 return
         raise RuntimeError("ffmpeg could not read a frame from %s" % path)
@@ -383,7 +383,8 @@ class Media:
         stamp = self._stamp(item)
         if stamp not in self.info_cache:
             proc = subprocess.run([self.ffprobe, "-v", "error", "-show_entries", "stream=codec_type,codec_name",
-                                   "-of", "json", item.path], capture_output=True, text=True)
+                                   "-of", "json", item.path], capture_output=True, text=True,
+                                  **programs.subprocess_options())
             streams = json.loads(proc.stdout or "{}").get("streams", []) if proc.returncode == 0 else []
             video, audio = media_metadata.playback_streams(streams)
             self.info_cache[stamp] = (video.get("codec_name") if video else None,
@@ -421,7 +422,8 @@ class Media:
                      "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                      "-pix_fmt", "yuv420p", "-vf", VIDEO_TURNS[rotation] + "scale=trunc(iw/2)*2:trunc(ih/2)*2",
                      "-c:a", "aac", "-b:a", "128k",
-                     "-movflags", "+faststart", "-f", "mp4", tmp], capture_output=True, text=True)
+                     "-movflags", "+faststart", "-f", "mp4", tmp], capture_output=True, text=True,
+                    **programs.subprocess_options())
                 if proc.returncode:
                     raise RuntimeError(proc.stderr.strip()[-300:] or "ffmpeg failed")
                 os.replace(tmp, out)

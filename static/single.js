@@ -1,4 +1,4 @@
-import {state, on, emit, current, mediaUrl} from './state.js';
+import {state, on, emit, current, mediaUrl, can} from './state.js';
 import {api, sleep} from './api.js';
 import {icon} from './ui.js';
 
@@ -36,6 +36,7 @@ export function initSingle() {
   const refresh = () => { if (state.mode === 'single') showCurrent(); };
   on('cur', refresh);
   on('list', refresh);
+  on('capabilities', refresh);
 }
 
 function setMessage(text, big = false) {
@@ -110,8 +111,8 @@ export function reload() {
 
 export function showCurrent() {
   const item = current();
-  rotateButton.hidden = !item;
-  trimButton.hidden = !item || !item.video;
+  rotateButton.hidden = !item || !can('rotate');
+  trimButton.hidden = !item || !item.video || !can('trim');
   if (!item) {
     stop();
     photo.hidden = true;

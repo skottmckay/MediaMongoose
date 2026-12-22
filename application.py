@@ -16,6 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import collection_store
+import capture_dates
+import import_metadata
+import import_service
 import library
 import media
 import panorama
@@ -25,13 +28,16 @@ import rotate
 import trim
 from repo_modules import photo_id, video_convert
 
-PREDEFINED_FIELDS = ("title", "description", "tags", "people", "location", "place", "event", "comments", "notes",
-                     "source")
+PREDEFINED_FIELDS = import_metadata.DESCRIPTIVE_FIELDS
 USER_LOCKED = (*library.READONLY_FIELDS, "rotation", "date_history", "date_timezone_source")
 UNDO_LIMIT = 50
 
 
 class NotFound(Exception):
+    pass
+
+
+class Forbidden(Exception):
     pass
 
 
@@ -47,6 +53,16 @@ def mutates_index(func):
         with self.index.mutation():
             return func(self, *args, **kwargs)
     return wrapped
+
+
+def requires(capability):
+    def decorate(func):
+        @functools.wraps(func)
+        def wrapped(self, *args, **kwargs):
+            self.require(capability)
+            return func(self, *args, **kwargs)
+        return wrapped
+    return decorate
 
 
 def trash_all(paths):
@@ -80,14 +96,54 @@ class App:
         self.media = media.Media(cfg)
         self.store = collection_store.CollectionStore(cfg.collections_dir)
         self.scan_lock = threading.Lock()
+        self.scan_thread = None
         self.rotate_lock = threading.Lock()
         self.trim_lock = threading.Lock()
         self.panorama_lock = threading.Lock()
         self.undo = []  # deletions and trims, oldest first; see _remember
         self.undo_lock = threading.Lock()
+        self.import_lock = threading.Lock()
+        self._imports = None
+
+    @property
+    def capabilities(self):
+        standard = self.cfg.folder is None
+        return {**dict.fromkeys(("edit_metadata", "change_date", "rotate", "trim", "panorama",
+                                 "collections", "export"), standard),
+                "delete": True, "undo": True, "import": standard and bool(self.cfg.root)}
+
+    @property
+    def imports(self):
+        self.require("import")
+        with self.import_lock:
+            if self._imports is None:
+                self._imports = import_service.ImportJobs(self)
+            return self._imports
+
+    def close(self):
+        try:
+            if self._imports is not None:
+                self._imports.close()
+            if self.scan_thread is not None:
+                self.scan_thread.join()
+        finally:
+            self.media.close()
+
+    @requires("import")
+    def start_import(self, source):
+        if self.scan_lock.locked() or self.index.progress["state"] != "ready":
+            raise ValueError("Wait for the library scan to finish before importing.")
+        return self.imports.start(source)
+
+    def require(self, capability):
+        if not self.capabilities[capability]:
+            raise Forbidden("%s is unavailable%s." % (capability.replace("_", " ").capitalize(),
+                                                      " in Preview" if self.cfg.folder is not None else ""))
 
     def collections(self):
         """The collections, in the order they are shown: by when their earliest photo was taken."""
+        if not self.capabilities["collections"]:
+            return []
         return self.store.list(self.index.first_taken, self.index.by_id)
 
     def start_scan(self):
@@ -98,13 +154,15 @@ class App:
         def run():
             try:
                 self.index.scan()
-                self.store.refresh()
+                if self.capabilities["collections"]:
+                    self.store.refresh()
             except Exception as e:
                 self.index.progress = {"state": "error", "error": "%s: %s" % (type(e).__name__, e)}
             finally:
                 self.scan_lock.release()
 
-        threading.Thread(target=run, daemon=True).start()
+        self.scan_thread = threading.Thread(target=run, name="library-scan", daemon=True)
+        self.scan_thread.start()
         return True
 
     def item(self, key):
@@ -113,6 +171,7 @@ class App:
             raise NotFound("no such item")
         return item
 
+    @requires("collections")
     def ids_for(self, items):
         """Photo ids for the items, creating sidecars (and so reading the files) where they are missing."""
         with ThreadPoolExecutor(4) as pool:
@@ -128,6 +187,7 @@ class App:
         cfg_roots = [r.name for r in self.cfg.roots]
         out = {"roots": cfg_roots, "collection": None}
         if cid:
+            self.require("collections")
             coll = self.store.get(cid)
             if not coll:
                 raise NotFound("no such collection")
@@ -148,10 +208,17 @@ class App:
         if meta is not None:
             meta = places.normalize_metadata(meta, fill_place=False)
         location = meta.get("location") if meta else None
-        if meta is None and item.local:
-            probe = (library.probe_image(item.path) if item.kind == "image"
-                     else library.probe_video(item.path, self.index.ffprobe))
-            location = probe["location"]
+        embedded = {}
+        if item.local:
+            if item.kind == "image":
+                probe = library.probe_image(item.path, include_details=True)
+                embedded = probe.get("details", {})
+                if probe["description"]:
+                    embedded["description"] = probe["description"]
+                if meta is None:
+                    location = probe["location"]
+            elif meta is None:
+                location = library.probe_video(item.path, self.index.ffprobe)["location"]
         place = meta.get("place") if meta else None
         place = place.strip() if isinstance(place, str) else None
         if not place and places.valid_location(location):
@@ -159,10 +226,11 @@ class App:
         return {"key": item.key, "root": item.root, "rel": item.rel, "path": item.path, "kind": item.kind,
                 "size": item.size, "date": item.date.isoformat(timespec="seconds"),
                 "date_source": item.date_source, "inferred": item.inferred, "local": item.local,
-                "meta": meta, "location": location, "place": place, "id": item.id,
+                "meta": meta, "embedded": embedded, "location": location, "place": place, "id": item.id,
                 "availability": item.availability,
-                "collections": self.store.containing(item.id) if item.id else [],
-                "readonly": list(USER_LOCKED)}
+                "collections": self.store.containing(item.id) if item.id and self.capabilities["collections"] else [],
+                "readonly": list(USER_LOCKED) if self.capabilities["edit_metadata"]
+                            else sorted(set(USER_LOCKED) | set(meta or {}))}
 
     def fields(self):
         seen = self.index.fields_seen()
@@ -171,6 +239,7 @@ class App:
                 "seen": [{"name": n, "count": c} for n, c in sorted(seen.items()) if n not in names],
                 "readonly": list(USER_LOCKED)}
 
+    @requires("edit_metadata")
     def update_meta(self, key, changes, remove):
         item = self.item(key)
         if not isinstance(changes, dict) or not isinstance(remove, list):
@@ -226,6 +295,7 @@ class App:
                                   sidecar=sidecar, sidecar_target=sidecar)
         return new, bool(organized), bool(prefix)
 
+    @requires("change_date")
     def date_options(self, key, value=None):
         item = self.item(key)
         when = item.date if value is None else self._capture_date(value)
@@ -248,11 +318,10 @@ class App:
                       library.fo.capture_clock(embedded) == library.fo.capture_clock(original)):
                     original = original.replace(tzinfo=embedded.tzinfo)
             if original and original.tzinfo is None:
-                apple = (data or {}).get("iphoto")
-                instant = library.fo.parse_capture_datetime(apple.get("date_taken")) if isinstance(apple, dict) else None
-                offset = library.fo.match_capture_offset(original, instant)
-                if offset:
-                    original = original.replace(tzinfo=offset)
+                evidence = {**(data or {}), "date_taken": original.isoformat(), "date_source": "sidecar"}
+                decision = capture_dates.choose_date(evidence, item.kind, embedded=original, fresh=True)
+                if decision["status"] == "candidate":
+                    original = capture_dates.parse_date(decision["date"])
             result["original"] = original.isoformat(timespec="seconds") if library.valid_date(original) else None
         return result
 
@@ -319,6 +388,7 @@ class App:
                       % (path, attempt + 1, error), file=sys.stderr, flush=True)
                 time.sleep(attempt + 1)
 
+    @requires("change_date")
     @mutates_index
     def change_date(self, key, value, *, source="manual", timezone_source=None, record_undo=True):
         when = self._capture_date(value)
@@ -345,7 +415,7 @@ class App:
             data["date_timezone_source"] = timezone_source or "manual"
         else:
             data.pop("date_timezone_source", None)
-        if os.path.basename(new.path) != os.path.basename(item.path):
+        if before.get("metadata_version") != 1 and os.path.basename(new.path) != os.path.basename(item.path):
             data["previous_names"] = list(dict.fromkeys(previous + [os.path.basename(item.path)]))
         old = dataclasses.replace(item)
         self._save_date(item, new, data, before)
@@ -411,13 +481,14 @@ class App:
         orphaned = {p["item"].id for p in photos if p["item"].id and p["item"].id not in self.index.by_id}
         memberships = []
         try:
-            for cid in self.store.affected(orphaned):
-                try:
-                    record = self.store.detach(cid, orphaned)
-                    if record["items"]:
-                        memberships.append(record)
-                except (OSError, collection_store.CollectionError) as e:
-                    errors.append({"collection": cid, "error": "Photos deleted, but collection cleanup failed: %s" % e})
+            if self.capabilities["collections"]:
+                for cid in self.store.affected(orphaned):
+                    try:
+                        record = self.store.detach(cid, orphaned)
+                        if record["items"]:
+                            memberships.append(record)
+                    except (OSError, collection_store.CollectionError) as e:
+                        errors.append({"collection": cid, "error": "Photos deleted, but collection cleanup failed: %s" % e})
         finally:
             self._remember(group, started, photos=photos, memberships=memberships)
         return {"deleted": deleted, "errors": errors, "undo": self.undo_state()}
@@ -470,6 +541,13 @@ class App:
         with self.undo_lock:
             if not self.undo:
                 raise NotFound("nothing to undo")
+            latest = self.undo[-1]
+            if latest["dates"]:
+                self.require("change_date")
+            if latest["trims"]:
+                self.require("trim")
+            if latest["collections"] or latest["memberships"]:
+                self.require("collections")
             batch = self.undo.pop()
         if batch["dates"]:
             try:
@@ -577,6 +655,7 @@ class App:
         self.index.replace(new, old, data)
         return True, error
 
+    @requires("rotate")
     @mutates_index
     def rotate(self, key):
         """Turns media clockwise, losslessly in the file where supported, otherwise in its sidecar."""
@@ -607,6 +686,7 @@ class App:
             self.index.restat(item)
         return {"key": key, "v": item.version, "in_file": in_file, "rotation": item.rotation, "row": self.row(item)}
 
+    @requires("trim")
     def trim(self, key, start, end):
         """Keeps only the part of a video from `start` to `end` (as trim.parse_time reads them; no end is the end of
         the video). The part is copied into a file of the same name, starting at the key frame at or before
@@ -742,6 +822,7 @@ class App:
                                         % (error, recovery_error, suffix), keep_tmp=keep_tmp) from error
             raise
 
+    @requires("panorama")
     def create_panorama(self, keys, cid=None):
         if not isinstance(keys, list) or any(not isinstance(key, str) for key in keys):
             raise ValueError("expected a list of photo keys")
@@ -832,10 +913,12 @@ class App:
         revision = hashlib.sha256(json.dumps([self.index.generation, snapshots], sort_keys=True).encode()).hexdigest()
         return {"collections": missing, "revision": revision}
 
+    @requires("collections")
     def missing_members(self):
         with self.index.mutation_lock, self.store.lock:
             return self._missing_members()
 
+    @requires("collections")
     @mutates_index
     def prune_missing_members(self, revision):
         with self.store.lock:
@@ -855,24 +938,28 @@ class App:
                     errors.append({"collection": coll["name"], "error": str(e)})
             return {"removed": removed, "collections": changed, "backup": backup, "errors": errors}
 
+    @requires("collections")
     def create_collection(self, name, keys, description=""):
         items = [self.item(key) for key in keys]
         data = self.store.create(name, self.ids_for(items), description)
         self.collection_edited(data["id"])
         return {"id": data["id"], "name": data["name"], "count": len(data["items"])}
 
+    @requires("collections")
     def add_to_collection(self, cid, keys):
         items = [self.item(key) for key in keys]
         added = self.store.add(cid, self.ids_for(items))
         self.collection_edited(cid)
         return {"added": added, "already": len(items) - added}
 
+    @requires("collections")
     def remove_from_collection(self, cid, keys):
         ids = [self.item(key).id for key in keys]
         removed = self.store.remove(cid, [item_id for item_id in ids if item_id])
         self.collection_edited(cid)
         return {"removed": removed}
 
+    @requires("export")
     def export_collection(self, cid, folder):
         if not isinstance(folder, str) or not folder.strip() or not os.path.isabs(folder.strip()):
             raise ValueError("Enter the full path of the destination folder")
@@ -898,7 +985,7 @@ class App:
             sources = {}
             for item in items:
                 if not item.sidecar or not os.path.isfile(item.sidecar):
-                    raise ValueError("Missing sidecar for %s; rescan before exporting" % item.rel)
+                    raise ValueError("Metadata is missing for %s; rescan before exporting" % item.rel)
                 for source in (item.path, item.sidecar):
                     name = os.path.basename(source)
                     digest = photo_id.file_digest(source)
@@ -940,10 +1027,12 @@ class App:
                                   "retry to skip identical copies. %s" % (copied, destination, e)) from e
             return {"folder": destination, "items": len(items), "copied": copied, "skipped": skipped}
 
+    @requires("collections")
     def rename_collection(self, cid, name, description):
         data = self.store.rename(cid, name, description)
         return {"id": data["id"], "name": data["name"]}
 
+    @requires("collections")
     def collection_thumb(self, cid):
         """Path of the collection's thumbnail (several of its photos in one picture), made now if the collection's
         contents changed since it was last made or a photo it shows is gone."""
@@ -960,6 +1049,7 @@ class App:
             raise media.NoPreview("nothing in this collection has a thumbnail")
         return path
 
+    @requires("collections")
     def collection_edited(self, cid):
         """Makes the thumbnail again now, so showing the collections later does not have to."""
         try:
@@ -969,6 +1059,7 @@ class App:
         except Exception as e:  # the edit worked; the thumbnail can be retried on request
             print("Could not refresh collection thumbnail %s: %s: %s" % (cid, type(e).__name__, e), file=sys.stderr)
 
+    @requires("collections")
     @mutates_index
     def delete_collection(self, cid, with_photos=False, group=None):
         """Moves the collection to the Recycle Bin and, if asked, the photos in it. The collection is kept when a

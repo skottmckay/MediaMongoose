@@ -1,12 +1,6 @@
 {
-  "roots": [
-    {
-      "name": "Photos",
-      "path": "/Users/you/Pictures/MediaViewer Library"
-    }
-  ],
-  "collections_dir": "/Users/you/Library/Application Support/MediaViewer/Collections",
-  "temp_dir": "/tmp/MediaViewer",
+  "root": "/Users/you/Pictures/MediaMongoose Library",
+  "temp_dir": "/tmp/MediaMongoose",
   "conversion_cache_max_mb": 1024,
   "port": 8765
 }

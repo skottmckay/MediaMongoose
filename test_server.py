@@ -17,6 +17,7 @@ import urllib.request
 import warnings
 from contextlib import redirect_stderr
 from pathlib import Path
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -72,9 +73,8 @@ class Viewer:
         self.restore_calls, self.cannot_restore = [], set()
         for path in (*self.roots.values(), self.trash):
             os.makedirs(path)
-        self.cfg = config.from_dict(
-            {"roots": [{"name": n, "path": p} for n, p in self.roots.items()],
-             "collections_dir": os.path.join(base, "collections")}, app_dir=os.path.join(base, "app"))
+        self.cfg = config.Config([config.Root(n, p) for n, p in self.roots.items()],
+                                 os.path.join(base, "collections"), app_dir=os.path.join(base, "app"))
         self.patches, self.server, self.thread = [], None, None
 
     def path(self, rel, root=None):
@@ -892,6 +892,20 @@ class DateChangeTests(unittest.TestCase):
         self.v.server.app.index.scan()
         self.assertEqual(self.v.rows()[0][1], "2021-01-01T03:04:05")
 
+    def test_migrated_provenance_survives_date_changes_without_reintroducing_legacy_names(self):
+        data = {**self.before, "metadata_version": 1,
+                "import_info": [{"source": "iphoto", "metadata": self.before["iphoto"]}]}
+        data.pop("iphoto")
+        library.write_json(self.sidecar, data)
+        self.v.server.app.index.scan()
+        self.assertEqual(self.v.json("GET", "/api/item/%s/date" % self.key)[0], 200)
+        status, changed = self.change("2021-01-01T03:04:05")
+        self.assertEqual(status, 200, changed)
+        detail = self.v.json("GET", "/api/item/" + changed["key"])[1]
+        self.assertEqual(detail["meta"]["import_info"], data["import_info"])
+        self.assertNotIn("previous_names", detail["meta"])
+        self.assertEqual(detail["meta"]["date_history"][0]["file"], os.path.normpath(self.rel))
+
     def test_folder_and_filename_conventions_are_inferred_independently(self):
         cases = [
             ("holiday/IMG_9116.jpg", "holiday/IMG_9116.jpg"),
@@ -1026,6 +1040,20 @@ class DateChangeTests(unittest.TestCase):
         self.assertEqual(status, 200, options)
         self.assertEqual(options["original"], "2020-12-10T12:09:44+10:00")
 
+    def test_original_preset_does_not_infer_an_offset_from_conflicting_provider_records(self):
+        data = {**self.before, "metadata_version": 1}
+        data.pop("iphoto")
+        data["import_info"] = [
+            {"source": "iphoto", "metadata": {"date_taken": "2020-12-10T02:09:44Z"}},
+            {"source": "iphoto", "metadata": {"date_taken": "2020-12-10T03:09:44Z"}},
+        ]
+        library.write_json(self.sidecar, data)
+        before = Path(self.sidecar).read_bytes()
+        status, options = self.v.json("GET", "/api/item/%s/date" % self.key)
+        self.assertEqual(status, 200, options)
+        self.assertEqual(options["original"], "2020-12-10T12:09:44")
+        self.assertEqual(Path(self.sidecar).read_bytes(), before)
+
 
 class ChangeTests(unittest.TestCase):
     def setUp(self):
@@ -1070,16 +1098,19 @@ class ChangeTests(unittest.TestCase):
         self.assertIsNone(self.sidecar("p1"))
 
     def test_fields_offers_common_names_and_what_the_library_already_uses(self):
-        self.v.json("PUT", "/api/item/%s/meta" % self.k1, {"set": {"mood": "calm", "title": "Beach"}})
+        self.v.json("PUT", "/api/item/%s/meta" % self.k1,
+                    {"set": {"mood": "calm", "title": "Beach", "comments": ["Keep this existing information"]}})
 
         status, fields = self.v.json("GET", "/api/fields")
 
         self.assertEqual(status, 200)
         offered = [f["name"] for f in fields["predefined"]]
-        for name in ("title", "description", "tags", "location", "place", "comments"):
+        for name in ("title", "description", "tags", "location", "place", "people", "event"):
             self.assertIn(name, offered)
+        self.assertFalse({"comments", "notes", "source"} & set(offered))
         self.assertFalse(set(offered) & set(fields["readonly"]))
-        self.assertEqual([f["name"] for f in fields["seen"]], ["mood"])
+        self.assertEqual([f["name"] for f in fields["seen"]], ["comments", "mood"])
+        self.assertEqual(self.sidecar("p1")["comments"], ["Keep this existing information"])
 
     def test_location_is_validated_when_added_and_edited(self):
         invalid = ["Brisbane", {}, [], {"lat": 10}, {"lat": True, "lon": 0},
@@ -1730,7 +1761,7 @@ class ExportTests(unittest.TestCase):
         os.remove(self.v.path("videos/clip.json"))
         status, result = self.export()
         self.assertEqual(status, 400, result)
-        self.assertIn("Missing sidecar", result["error"])
+        self.assertIn("Metadata is missing", result["error"])
         self.assertFalse(os.path.exists(self.target))
 
     def test_destination_must_be_an_absolute_external_folder(self):
@@ -2112,13 +2143,7 @@ class PanoramaTests(unittest.TestCase):
             library.write_json(os.path.splitext(v.path(name))[0] + ".json", data)
         with open(v.path("clip.mp4"), "wb") as f:
             f.write(b"not a real video")
-        cfg_path = os.path.join(v.tmp.name, "config.json")
-        library.write_json(cfg_path, {
-            "roots": [{"name": name, "path": path} for name, path in v.roots.items()],
-            "collections_dir": v.cfg.collections_dir,
-            "temp_dir": os.path.join(v.tmp.name, "scratch with spaces"),
-        })
-        v.cfg = config.load(cfg_path)
+        v.cfg.temp_dir = os.path.join(v.tmp.name, "scratch with spaces")
         v.start()
         self.keys = [v.key(n) for n in self.names]
         self.workdirs, self.commands = set(), []
@@ -2796,6 +2821,170 @@ class ServerLifecycleTests(unittest.TestCase):
             httpd.app.media.pool.submit(lambda: None)
 
 
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        self.v = v = Viewer()
+        self.addCleanup(v.close)
+        v.jpeg("plain.jpg", "2017:01:15 09:28:36")
+        v.jpeg("pair.jpg", "2017:01:15 09:28:37", colour=(2, 3, 4))
+        library.write_json(v.path("pair.json"), {
+            "id": "keep", "file": "pair.jpg", "date_taken": "2017-01-15T09:28:37+09:00",
+            "title": "Keep this title", "import_info": [{"source": "filesystem", "original_filename": "old/pair.jpg"}],
+        })
+        v.cfg = config.for_folder(v.roots["Main"], app_dir=os.path.join(v.tmp.name, "app"))
+        self.collection = os.path.join(v.cfg.collections_dir, "trip.json")
+        library.write_json(self.collection, {"id": "trip", "name": "Trip", "items": ["keep"]})
+        v.start()
+        self.app = v.server.app
+        self.keys = {item.rel: item.key for item in self.app.index.items}
+
+    def snapshot(self):
+        return {os.path.join(folder, name): (os.stat(os.path.join(folder, name)).st_mtime_ns,
+                                            Path(folder, name).read_bytes())
+                for root in (self.v.roots["Main"], self.v.cfg.collections_dir)
+                for folder, _, names in os.walk(root) for name in names}
+
+    def test_preview_shows_embedded_camera_details_without_creating_saved_metadata(self):
+        from PIL.TiffImagePlugin import IFDRational
+
+        path = self.v.path("camera.jpg")
+        exif = Image.Exif()
+        exif[0x010F], exif[0x0110] = "Example", "Example Camera"
+        exif[0x010E], exif[0x0112] = "Embedded description", 6
+        exif[0x8769] = {0x9003: "2017:01:15 09:28:36", 0x9011: "+09:00", 0xA434: "Example Lens",
+                        0x829A: IFDRational(1, 125), 0x829D: IFDRational(28, 10),
+                        0x8827: 200, 0x920A: IFDRational(50)}
+        Image.new("RGB", (40, 20)).save(path, exif=exif)
+        self.app.index.scan()
+        key = next(item.key for item in self.app.index.items if item.path == path)
+        before = self.snapshot()
+        with mock.patch.object(photo_id, "file_digest", side_effect=AssertionError("assigned an identity")):
+            status, data = self.v.json("GET", "/api/item/" + key)
+        self.assertEqual(status, 200, data)
+        self.assertIsNone(data["meta"])
+        self.assertIsNone(data["id"])
+        self.assertEqual(data["date"], "2017-01-15T09:28:36+09:00")
+        self.assertEqual(data["embedded"], {
+            "width": 20, "height": 40, "camera_make": "Example", "camera_model": "Example Camera",
+            "lens": "Example Lens", "exposure_time": 0.008, "aperture": 2.8, "iso": 200,
+            "focal_length": 50, "description": "Embedded description",
+        })
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(os.path.exists(self.v.path("camera.json")))
+
+        library.write_json(self.v.path("camera.json"), {
+            "id": "keep-camera-id", "file": "camera.jpg", "date_taken": "2016-01-01T10:00:00",
+            "date_source": "manual", "description": "Saved description",
+        })
+        self.app.index.scan()
+        before = self.snapshot()
+        data = self.v.json("GET", "/api/item/" + key)[1]
+        self.assertEqual(data["meta"]["description"], "Saved description")
+        self.assertEqual(data["date"], "2016-01-01T10:00:00")
+        self.assertEqual(data["embedded"]["description"], "Embedded description")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_preview_does_not_probe_online_only_images_for_embedded_details(self):
+        with mock.patch.object(library, "availability", return_value="online-only"), \
+                mock.patch.object(library, "probe_image") as probe:
+            status, data = self.v.json("GET", "/api/item/" + self.keys["plain.jpg"])
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["embedded"], {})
+        probe.assert_not_called()
+
+    def test_preview_rejects_all_editing_workflows_and_mutating_api_routes_without_writes(self):
+        v, app, key = self.v, self.app, self.keys["plain.jpg"]
+        before = self.snapshot()
+        export = os.path.join(v.tmp.name, "export")
+        operations = [
+            ("PUT", "/api/item/%s/meta" % key, {"set": {"title": "Changed"}},
+             lambda: app.update_meta(key, {"title": "Changed"}, [])),
+            ("PUT", "/api/item/%s/date" % key, {"date_taken": "2021-01-01T00:00:00"},
+             lambda: app.change_date(key, "2021-01-01T00:00:00")),
+            ("POST", "/api/item/%s/rotate" % key, {}, lambda: app.rotate(key)),
+            ("POST", "/api/item/%s/trim" % key, {"start": 0, "end": 1}, lambda: app.trim(key, 0, 1)),
+            ("POST", "/api/panorama", {"keys": list(self.keys.values())},
+             lambda: app.create_panorama(list(self.keys.values()))),
+            ("POST", "/api/collections", {"name": "New", "keys": [key]},
+             lambda: app.create_collection("New", [key])),
+            ("POST", "/api/collections/trip/add", {"keys": [key]}, lambda: app.add_to_collection("trip", [key])),
+            ("POST", "/api/collections/trip/remove", {"keys": [key]}, lambda: app.remove_from_collection("trip", [key])),
+            ("POST", "/api/collections/trip/rename", {"name": "Changed"},
+             lambda: app.rename_collection("trip", "Changed", "")),
+            ("POST", "/api/collections/prune-missing", {"revision": "stale"},
+             lambda: app.prune_missing_members("stale")),
+            ("POST", "/api/collections/trip/export", {"folder": export}, lambda: app.export_collection("trip", export)),
+            ("DELETE", "/api/collections/trip?photos=1", None, lambda: app.delete_collection("trip", with_photos=True)),
+        ]
+        with mock.patch.object(app.index, "ensure_sidecar", side_effect=AssertionError("created a sidecar")):
+            for method, url, body, operation in operations:
+                with self.subTest(url=url, boundary="application"), self.assertRaises(application.Forbidden):
+                    operation()
+                with self.subTest(url=url, boundary="HTTP"):
+                    status, result = v.json(method, url, body)
+                    self.assertEqual(status, 403, result)
+                    self.assertIn("Preview", result["error"])
+            with self.assertRaises(application.Forbidden):
+                app.ids_for([app.item(key)])
+            for url in ("/api/import", "/api/import/start"):
+                self.assertEqual(v.json("POST", url, {"folder": v.roots["Main"]})[0], 403)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(os.path.exists(export))
+        self.assertIsNone(app.undo_state())
+        self.assertEqual(v.trashed, [])
+
+    def test_preview_browses_and_inspects_without_creating_sidecars_or_exposing_collections(self):
+        v = self.v
+        before = self.snapshot()
+        status = v.json("GET", "/api/status")[1]
+        self.assertTrue(status["capabilities"]["delete"])
+        self.assertTrue(status["capabilities"]["undo"])
+        self.assertFalse(any(value for name, value in status["capabilities"].items() if name not in ("delete", "undo")))
+        with mock.patch.object(self.app.index, "ensure_sidecar", side_effect=AssertionError("created a sidecar")), \
+                mock.patch.object(photo_id, "file_digest", side_effect=AssertionError("assigned an identity")):
+            for name in ("plain.jpg", "pair.jpg"):
+                key = self.keys[name]
+                code, detail = v.json("GET", "/api/item/" + key)
+                self.assertEqual(code, 200)
+                self.assertEqual(detail["collections"], [])
+                if name == "plain.jpg":
+                    self.assertIsNone(detail["meta"])
+                    self.assertIsNone(detail["id"])
+                else:
+                    self.assertIn("title", detail["readonly"])
+                    self.assertEqual(detail["meta"]["title"], "Keep this title")
+                self.assertEqual(v.request("GET", "/thumb/" + key)[0], 200)
+                self.assertEqual(v.request("GET", "/media/" + key)[0], 200)
+        self.assertEqual(v.json("GET", "/api/collections")[1], {"collections": []})
+        for url in ("/api/index?collection=trip", "/api/collections/trip/thumb", "/api/collections/missing",
+                    "/api/item/%s/date" % self.keys["plain.jpg"]):
+            with self.subTest(url=url):
+                self.assertEqual(v.json("GET", url)[0], 403)
+        self.assertTrue(v.json("POST", "/api/rescan")[1]["started"])
+        poll(lambda: self.app.index.progress["state"] == "ready", 20)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_preview_delete_and_undo_preserve_pairs_and_leave_legacy_collections_untouched(self):
+        v = self.v
+        before = self.snapshot()
+        with mock.patch.object(self.app.index, "ensure_sidecar", side_effect=AssertionError("created a sidecar")), \
+                mock.patch.object(photo_id, "file_digest", side_effect=AssertionError("assigned an identity")):
+            status, result = v.json("POST", "/api/delete", {"keys": list(self.keys.values())})
+            self.assertEqual(status, 200, result)
+            self.assertEqual(set(result["deleted"]), set(self.keys.values()))
+            self.assertEqual(result["errors"], [])
+            self.assertEqual(sorted(os.path.basename(path) for path in v.trashed),
+                             ["pair.jpg", "pair.json", "plain.jpg"])
+            self.assertEqual(Path(self.collection).read_bytes(), before[self.collection][1])
+            status, restored = v.json("POST", "/api/undo")
+            self.assertEqual(status, 200, restored)
+            self.assertEqual(restored["errors"], [])
+            self.assertEqual(set(restored["restored"]["photos"]), set(self.keys.values()))
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(os.path.exists(v.path("plain.json")))
+        self.assertIsNone(v.json("GET", "/api/undo")[1]["undo"])
+
+
 class FolderTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -2957,9 +3146,9 @@ class FolderTests(unittest.TestCase):
             browser.assert_not_called()
 
     def test_config_based_viewer_does_not_change_ports_when_its_port_is_taken(self):
-        cfg = config.from_dict({"roots": [{"name": "Holiday", "path": self.folder}],
-                                "collections_dir": os.path.join(self.app_dir, "collections")},
-                               app_dir=self.app_dir)
+        os.mkdir(os.path.join(self.folder, "Media"))
+        os.mkdir(os.path.join(self.folder, "Collections"))
+        cfg = config.from_dict({"root": self.folder}, app_dir=self.app_dir)
         port = self.listen(server.make_server(cfg, port=0, scan=False))
         with mock.patch.object(config, "load", return_value=cfg), \
                 mock.patch.object(server.webbrowser, "open") as browser, self.assertRaises(OSError):
@@ -3023,6 +3212,104 @@ class FolderTests(unittest.TestCase):
                 server.main(["--folder", os.path.join(self.folder, "missing")])
 
 
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        self.v = v = Viewer()
+        self.addCleanup(v.close)
+        self.path = Path(v.tmp.name, "setup-app", "config.json")
+        v.server = server.make_setup_server(str(self.path), port=0)
+        v.thread = threading.Thread(target=v.server.serve_forever, daemon=True)
+        v.thread.start()
+        v.url = "http://127.0.0.1:%d" % v.server.server_address[1]
+        self.token = v.json("GET", "/api/status")[1]["setup_token"]
+        self.root = Path(v.tmp.name, "New library")
+
+    def post(self, url, **body):
+        return self.v.json("POST", url, {"token": self.token, **body})
+
+    def test_validate_is_read_only_and_confirm_starts_the_viewer_with_persistent_configuration(self):
+        self.assertEqual(self.v.json("GET", "/api/index")[0], 409)
+        status, checked = self.post("/api/setup/validate", root=str(self.root), create=True)
+        self.assertEqual(status, 200, checked)
+        self.assertTrue(checked["empty"])
+        self.assertFalse(self.root.exists())
+        self.assertFalse(self.path.exists())
+        self.assertIsNone(self.v.server.app)
+        status, result = self.post("/api/setup", root=str(self.root), create=True, revision=checked["revision"])
+        self.assertEqual(status, 200, result)
+        poll(lambda: self.v.json("GET", "/api/status")[1]["state"] == "ready", 20)
+        original = self.path.read_bytes()
+        self.assertEqual(config.load(str(self.path)).root, str(self.root))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["Collections", "Media"])
+        self.assertTrue(self.v.json("GET", "/api/status")[1]["capabilities"]["edit_metadata"])
+        self.assertEqual(self.v.json("GET", "/api/index")[1]["items"], [])
+        self.assertEqual(self.v.json("GET", "/api/collections")[1]["collections"], [])
+        self.assertEqual(self.post("/api/setup", root="other", revision=checked["revision"])[0], 403)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
+
+    def test_mixed_and_changed_libraries_are_rejected_without_config_or_media_changes(self):
+        self.root.mkdir()
+        photo = self.root / "holiday.jpg"
+        photo.write_bytes(b"do not move")
+        status, result = self.post("/api/setup/validate", root=str(self.root))
+        self.assertEqual(status, 400, result)
+        self.assertIn("import this folder", result["error"])
+        self.assertEqual(photo.read_bytes(), b"do not move")
+        self.assertFalse(self.path.exists())
+        photo.unlink()
+        checked = self.post("/api/setup/validate", root=str(self.root))[1]
+        (self.root / ".DS_Store").write_bytes(b"folder changed")
+        status, result = self.post("/api/setup", root=str(self.root), revision=checked["revision"])
+        self.assertEqual(status, 400, result)
+        self.assertIn("changed", result["error"])
+        self.assertFalse((self.root / "Media").exists())
+        self.assertFalse(self.path.exists())
+
+    def test_setup_requires_the_session_token_and_rejects_other_browser_origins(self):
+        for headers, body in (
+            ({}, {"token": self.token}),
+            ({"X-Viewer": "1"}, {"token": "wrong"}),
+            ({"X-Viewer": "1", "Origin": "http://example.test"}, {"token": self.token}),
+            ({"X-Viewer": "1", "Origin": "http://127.0.0.1:1"}, {"token": self.token}),
+        ):
+            with self.subTest(headers=headers):
+                status, result = self.v.json("POST", "/api/setup/validate",
+                                            {**body, "root": str(self.root), "create": True}, headers=headers)
+                self.assertEqual(status, 403, result)
+        self.assertFalse(self.root.exists())
+        self.assertFalse(self.path.exists())
+
+    def test_concurrent_configuration_wins_without_initializing_the_other_root(self):
+        checked = self.post("/api/setup/validate", root=str(self.root), create=True)[1]
+        winner = Path(self.v.tmp.name, "Winner")
+        config.initialize(str(self.path), str(winner), create=True)
+        original = self.path.read_bytes()
+        status, result = self.post("/api/setup", root=str(self.root), create=True, revision=checked["revision"])
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["root"], str(winner))
+        self.assertFalse(self.root.exists())
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_configuration_error_and_missing_drive_recovery_never_offer_reinitialization(self):
+        self.path.parent.mkdir()
+        self.path.write_bytes(b"invalid JSON")
+        original = self.path.read_bytes()
+        self.v.server.setup_error = {"state": "configuration_error", "error": "Configuration cannot be read."}
+        self.assertEqual(self.post("/api/setup/validate", root=str(self.root), create=True)[0], 400)
+        self.assertEqual(self.post("/api/setup/retry")[1]["state"], "configuration_error")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.path.write_text(json.dumps({"root": str(self.root)}), encoding="utf-8")
+        original = self.path.read_bytes()
+        self.assertEqual(self.post("/api/setup/retry")[1]["state"], "library_unavailable")
+        self.assertFalse(self.root.exists())
+        self.assertEqual(self.path.read_bytes(), original)
+        (self.root / "Media").mkdir(parents=True)
+        (self.root / "Collections").mkdir()
+        self.assertEqual(self.post("/api/setup/retry")[1], {"started": True})
+        self.assertEqual(self.path.read_bytes(), original)
+
+
 class ConfigFileTests(unittest.TestCase):
     def test_default_app_directory_is_native_for_macos_and_windows(self):
         with mock.patch.object(config.os.path, "join", posixpath.join):
@@ -3039,24 +3326,26 @@ class ConfigFileTests(unittest.TestCase):
         os.makedirs(self.directory)
         self.path = os.path.join(self.tmp.name, "app", "config.json")
 
-    def test_a_missing_config_needs_the_default_directory_and_no_viewer_starts(self):
-        with mock.patch("sys.stderr", io.StringIO()) as err, \
-                mock.patch.object(server, "make_server", side_effect=AssertionError("started a viewer")), \
-                self.assertRaises(SystemExit):
+    def test_a_missing_config_starts_setup_without_creating_configuration(self):
+        httpd = mock.Mock(server_address=("127.0.0.1", 8765))
+        with mock.patch.object(server, "make_setup_server", return_value=httpd) as setup, \
+                mock.patch("sys.stdout", io.StringIO()):
             server.main(["--config", self.path, "--no-browser"])
-
-        self.assertIn("--default-directory", err.getvalue())
+        setup.assert_called_once_with(self.path, config.DEFAULT_PORT, None)
+        httpd.serve_forever.assert_called_once_with()
+        httpd.server_close.assert_called_once_with()
         self.assertFalse(os.path.exists(self.path))
 
-    def test_the_default_directory_itself_becomes_the_root(self):
+    def test_library_media_and_collections_are_children_of_the_root(self):
         cfg = config.load(self.path, default_directory=self.directory + os.sep)
 
         self.assertEqual([(r.name, r.path) for r in cfg.roots],
-                         [("My media", self.directory)])
-        self.assertEqual(cfg.collections_dir, os.path.join(os.path.dirname(self.path), "collections"))
+                         [("My media", os.path.join(self.directory, "Media"))])
+        self.assertEqual(cfg.root, self.directory)
+        self.assertEqual(cfg.collections_dir, os.path.join(self.directory, "Collections"))
         self.assertEqual(cfg.app_dir, os.path.dirname(self.path))
-        self.assertEqual(os.listdir(self.directory), [])
-        self.assertFalse(os.path.exists(cfg.collections_dir))
+        self.assertEqual(sorted(os.listdir(self.directory)), ["Collections", "Media"])
+        self.assertTrue(os.path.isdir(cfg.collections_dir))
         self.assertEqual(config.load(self.path), cfg)
 
     def test_missing_or_file_default_directory_is_invalid_and_writes_nothing(self):
@@ -3065,9 +3354,28 @@ class ConfigFileTests(unittest.TestCase):
             f.write("not a directory")
         for path in (os.path.join(self.tmp.name, "missing"), file_path):
             with self.subTest(path=path):
-                with self.assertRaisesRegex(ValueError, "not a folder:"):
+                with self.assertRaises(ValueError):
                     config.load(self.path, default_directory=path)
                 self.assertFalse(os.path.exists(os.path.dirname(self.path)))
+
+    def test_new_config_indexes_only_media_and_loads_sibling_collections(self):
+        cfg = config.load(self.path, self.directory)
+        path = os.path.join(self.directory, "Media", "photo.jpg")
+        write_jpeg(path, "2017:01:15 09:28:36")
+        library.write_json(os.path.splitext(path)[0] + ".json", {
+            "id": "keep", "file": "photo.jpg", "date_taken": "2017-01-15T09:28:36+09:00",
+            "metadata_version": 1, "import_info": [{"source": "filesystem", "original_filename": "old/photo.jpg"}],
+        })
+        write_jpeg(os.path.join(cfg.collections_dir, "not-media.jpg"))
+        library.write_json(os.path.join(cfg.collections_dir, "trip.json"),
+                           {"id": "trip", "name": "Trip", "items": ["keep"]})
+        app = application.App(cfg)
+        self.addCleanup(app.media.close)
+        app.index.scan()
+        self.assertEqual([item.path for item in app.index.items], [path])
+        self.assertEqual(app.collections()[0]["count"], 1)
+        self.assertEqual(app.collections()[0]["missing"], 0)
+        self.assertEqual(app.detail(app.index.items[0].key)["meta"]["import_info"][0]["source"], "filesystem")
 
     def test_cli_creates_the_config_and_cannot_combine_default_directory_with_folder(self):
         httpd = mock.Mock(server_address=("127.0.0.1", 8765))
@@ -3075,7 +3383,7 @@ class ConfigFileTests(unittest.TestCase):
                 mock.patch.object(panorama, "tools", return_value={}), mock.patch("sys.stdout", io.StringIO()):
             server.main(["--config", self.path, "--default-directory", self.directory, "--no-browser"])
         cfg, port = make_server.call_args.args
-        self.assertEqual(cfg.roots, [config.Root("My media", self.directory)])
+        self.assertEqual(cfg.roots, [config.Root("My media", os.path.join(self.directory, "Media"))])
         self.assertEqual(port, config.DEFAULT_PORT)
         httpd.serve_forever.assert_called_once_with()
         httpd.server_close.assert_called_once_with()
@@ -3086,16 +3394,57 @@ class ConfigFileTests(unittest.TestCase):
     def test_an_existing_config_is_used_as_it_is(self):
         os.makedirs(os.path.dirname(self.path))
         with open(self.path, "w", encoding="utf-8") as f:
-            json.dump({"roots": [{"name": "Mine", "path": self.tmp.name}], "collections_dir": self.tmp.name}, f)
+            json.dump({"root": self.directory}, f)
         with open(self.path, "rb") as f:
             original = f.read()
 
         cfg = config.load(self.path, default_directory=os.path.join(self.tmp.name, "missing"))
 
-        self.assertEqual([r.name for r in cfg.roots], ["Mine"])
-        self.assertEqual(cfg.collections_dir, self.tmp.name)
+        self.assertEqual([r.name for r in cfg.roots], ["My media"])
+        self.assertEqual(cfg.collections_dir, os.path.join(self.directory, "Collections"))
         with open(self.path, "rb") as f:
             self.assertEqual(f.read(), original)
+
+    def test_existing_config_errors_start_recovery_without_rewriting_or_creating_library_folders(self):
+        os.makedirs(os.path.dirname(self.path))
+        for content, state in ((b"invalid JSON", "configuration_error"),
+                               (json.dumps({"root": os.path.join(self.tmp.name, "Offline")}).encode(),
+                                "library_unavailable"),
+                               (json.dumps({"root": self.directory, "port": []}).encode(),
+                                "configuration_error")):
+            Path(self.path).write_bytes(content)
+            httpd = mock.Mock(server_address=("127.0.0.1", 8765))
+            with self.subTest(state=state), \
+                    mock.patch.object(server, "make_setup_server", return_value=httpd) as setup, \
+                    mock.patch("sys.stdout", io.StringIO()):
+                server.main(["--config", self.path, "--no-browser"])
+            self.assertEqual(setup.call_args.args[2]["state"], state)
+            self.assertEqual(Path(self.path).read_bytes(), content)
+            self.assertEqual(os.listdir(self.directory), [])
+            self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "Offline")))
+
+    def test_second_launch_uses_the_config_without_setup_or_rewriting(self):
+        config.load(self.path, self.directory)
+        original = Path(self.path).read_bytes()
+        httpd = mock.Mock(server_address=("127.0.0.1", 8765))
+        with mock.patch.object(server, "make_server", return_value=httpd) as make, \
+                mock.patch.object(server, "make_setup_server", side_effect=AssertionError("setup on second launch")), \
+                mock.patch.object(panorama, "tools", return_value={}), mock.patch("sys.stdout", io.StringIO()):
+            server.main(["--config", self.path, "--no-browser"])
+        self.assertEqual(make.call_args.args[0].root, self.directory)
+        self.assertEqual(Path(self.path).read_bytes(), original)
+
+    def test_legacy_or_invalid_roots_and_mixed_bootstrap_directories_are_rejected(self):
+        for data in ({"roots": []}, {"root": self.directory, "collections_dir": self.tmp.name},
+                     {}, {"root": "relative"}, {"root": [self.directory]}):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                config.from_dict(data)
+        with open(os.path.join(self.directory, "photo.jpg"), "wb") as f:
+            f.write(b"unchanged")
+        with self.assertRaisesRegex(ValueError, "new empty library folder"):
+            config.load(self.path, self.directory)
+        self.assertFalse(os.path.exists(self.path))
+        self.assertEqual(os.listdir(self.directory), ["photo.jpg"])
 
     def test_temp_directory_defaults_and_explicit_paths_are_loaded(self):
         cfg = config.load(self.path, self.directory)

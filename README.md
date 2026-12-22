@@ -6,7 +6,64 @@ Windows is the primary platform; macOS supports local files, native Trash/Undo a
 provider and platform-specific limits in [macOS status](#macos-status-and-work-needed).
 OneDrive, an Apple Photos account, normalized filenames and pre-existing sidecars are **not** required to browse.
 
+For implementation status and the import, metadata and distribution roadmap, see the
+[standalone product plan](PRODUCT_PLAN.md). Preview and Standard onboarding are implemented;
+integrated Import is available in the Standard grid. A native desktop launcher and unsigned
+standalone preview builds are available; macOS native release validation and signing remain release gates.
+
 ## Setup
+
+### Standalone desktop preview
+
+The standalone package does not require Python, Git, pip or Node.js:
+
+- **Windows x64:** extract the entire ZIP into a permanent local folder and double-click
+  `MediaMongoose.exe`. Keep its `_internal` directory beside it; the executable is not a single-file app.
+- **macOS Apple Silicon:** the native build produces `MediaMongoose.app` in a ZIP. Copy the full
+  application to your chosen location and open it in Finder. There is no Intel Mac build.
+  The macOS packaging workflow is provided, but still requires a successful native build/run and
+  Developer ID signing/notarization before a normal downloaded-app release.
+- Current artifacts are **unsigned development previews**, not public trusted installers. Do not
+  bypass SmartScreen, Gatekeeper or other untrusted-software warnings; signing is a release prerequisite.
+- Install FFmpeg/ffprobe separately for video support; Hugin is optional for panoramas. The launcher
+  reports missing tools with installation guidance. It never installs or downloads them automatically.
+
+The included `logo.png` appears briefly while the launcher starts and in a pale artwork panel beside
+the controls. It is bundled with the application; startup does not fetch any artwork or media.
+
+The small launcher window has two independent sections:
+
+1. **Start library** starts Standard mode and opens your browser. First run uses the existing setup
+   screen to select a library. A configured offline library/configuration error opens recovery instead.
+2. **Choose folder...** starts a Preview server for the selected folder. It can run at the same time
+   as Standard. Only one Preview server is owned at a time; stop it before choosing another folder.
+3. **Open browser** reopens either running viewer. Closing a browser tab does not stop its server.
+4. **Stop** stops only that section's owned server. **Quit** confirms stopping both when necessary.
+   Startup/shutdown run in background threads so the launcher remains responsive. Active imports,
+   scans and conversions finish their current safe work before closing; interrupted imports retain
+   their recovery records and deletion Undo history is lost on server shutdown.
+
+Only one desktop launcher runs per OS user. A second launch focuses the existing window using
+an authenticated local activation channel; it does not start another set of servers or load a second
+configuration. If the configured port is occupied by a terminal viewer/another application, the
+launcher reports the conflict and never kills or adopts that process. Preview uses an assigned free port.
+The existing terminal commands remain available for development and automation.
+
+Application/config/cache locations remain `MediaMongoose`; no library data is installed inside
+the application directory. Replacing/removing the extracted application does not remove configuration,
+media, collections or import recovery data. Stop both viewers before replacing the application folder.
+Diagnostics are kept in `<config directory>\logs`; errors are also displayed in the launcher.
+
+To try the launcher from a source checkout:
+
+```powershell
+python .\launcher.py
+# Isolated configuration for a disposable test, without opening a browser automatically:
+python .\launcher.py --config "D:\temp\MediaMongoose-desktop-test\config.json" --no-browser
+```
+
+The single-launcher rule applies even with `--config`: close the existing desktop window before
+testing a different config. Do not use a real library for deletion/import tests.
 
 ### First run on Windows
 
@@ -34,10 +91,10 @@ A virtual environment is recommended if you share Python with other projects. Cr
 (including pip); activation is optional. Python dependencies are currently unpinned, so this is a source
 checkout setup, not a locked/reproducible application release.
 
-**Folder mode is not read-only:** browsing does not reorganize originals, but editing metadata, rotating,
-trimming, creating panoramas or deleting operates on the selected folder's real files.
-Back up media, sidecars and collections before trying editing features. See [Configuration](#configuration)
-for a persistent library with your own paths.
+**Folder mode is Preview:** view media, inspect metadata, delete and undo deletions. Metadata editing,
+date correction, rotation, trimming, panoramas, collection workflows, export and import are unavailable,
+including through direct API calls. **Deletion affects the selected folder's real files** and their
+existing sidecars; this is not a read-only viewer. See [Configuration](#configuration) for Standard use.
 
 ### First run on macOS
 
@@ -82,6 +139,8 @@ Choose a writable, non-synced location with enough free space for the stitching 
 
 On macOS, install FFmpeg with `brew install ffmpeg`. The viewer checks the launching process's PATH first, then
 `/opt/homebrew/bin` and `/usr/local/bin`, so an application launcher need not inherit the Homebrew shell PATH.
+On Windows it also checks the user's WinGet Links directory and standard FFmpeg install locations.
+Packaged Windows video/panorama commands run without opening console windows.
 The FFmpeg build must provide `display_rotation`, `libx264`, `libx265` and AAC encoders.
 
 On Apple Silicon, the official Hugin DMG is Intel-only. The
@@ -106,7 +165,7 @@ Restart MediaView after installation. It discovers tools from PATH, linked/syste
 formula's Homebrew prefix, so `hugin-link` is optional for command-line panorama creation but useful for Spotlight
 access to the Hugin GUI.
 
-To create a persistent configuration for any existing media folder:
+To create a persistent configuration for an empty library root or an existing managed library:
 
     python server.py --default-directory "C:\Photos\Library"   # first run only: creates the config
     python server.py                                           # opens http://127.0.0.1:8765/
@@ -116,51 +175,70 @@ thumbnails use the Windows shell through `ctypes`, so no extra packages.
 
 ## Configuration
 
-The settings (the roots, collections folder, scratch folder and port) are in
-`%LOCALAPPDATA%\MediaViewer\config.json` on Windows, or
-`~/Library/Application Support/MediaViewer/config.json` on macOS.
+Run `python server.py` for Standard mode. If configuration does not exist, the browser opens
+**Set up your media library** instead of requiring a hand-written configuration.
+Enter an absolute library root, optionally enable **Create this folder if it does not exist**,
+then select **Check folder**. Review the result and select **Use this library** to create the
+configuration and start viewing. Cancel makes no changes; closing the page during the read-only
+check also makes no changes. Once confirmed, initialization may finish even if the page closes.
+Creating a missing library folder requires its parent directory to exist.
+
+Choose an empty root, or an existing conforming managed library. Existing libraries are checked
+for year/month folders, timestamp-and-ID filenames, matching capture dates/identities and valid
+collection metadata. Recognized referenced track archives and collection backups are retained.
+Unstructured/mixed folders are rejected: use Preview to inspect them, or choose an empty library
+and use Import to copy them into it. Setup never moves or reorganizes existing media.
+Metadata needed for validation must already be local; originals are not opened or downloaded.
+Missing collection references are reported and preserved, not repaired automatically.
+
+The next launch loads the saved configuration without prompting again. A malformed configuration or
+an unavailable configured library shows a distinct recovery page with **Retry**; it is not replaced
+with a new empty library. A concurrent setup that creates the configuration first wins without being
+overwritten. Folder validation is repeated on confirmation to reject a stale selection.
+
+The settings (one library root, scratch folder and port) are in
+`%LOCALAPPDATA%\MediaMongoose\config.json` on Windows, or
+`~/Library/Application Support/MediaMongoose/config.json` on macOS.
 Pass `--config PATH` to use another one; the caches (`index_cache.json`, thumbnails, converted videos) live next to it,
 outside the photo folders.
 
-### Use your own folders (no OneDrive required)
+### Managed library (no OneDrive required)
 
 Save a copy of [config.example.json](config.example.json) as
-`%LOCALAPPDATA%\MediaViewer\config.json`, or another location such as `C:\MediaViewer\config.json`.
+`%LOCALAPPDATA%\MediaMongoose\config.json`, or another location such as `C:\MediaMongoose\config.json`.
 On macOS use [config.example.macos.json](config.example.macos.json) as a native-path example.
 Create its parent directory if necessary. **Do not replace an existing config**; back it up and edit it instead.
 Edit the paths before starting:
 
 ```json
 {
-  "roots": [
-    {
-      "name": "Photos",
-      "path": "C:\\Photos\\Library"
-    }
-  ],
-  "collections_dir": "C:\\Photos\\Collections",
-  "temp_dir": "C:\\MediaViewer\\Temp",
+  "root": "C:\\Photos\\Library",
+  "temp_dir": "C:\\MediaMongoose\\Temp",
   "conversion_cache_max_mb": 1024,
   "port": 8765
 }
 ```
 
 ```powershell
-python server.py --config "C:\MediaViewer\config.json"
+python server.py --config "C:\MediaMongoose\config.json"
 ```
 
-- Each root is an existing photo/video directory, recursively indexed. Add more entries to `roots` for more
-  folders. Names must be unique ignoring case; keep them stable and avoid duplicate or overlapping root paths.
-  Ordinary names/layouts work; the global collection naming convention below is an import policy, not a
-  startup requirement.
+- `root` is one absolute library directory, with `Media` and `Collections` children. Only `Media`
+  is indexed recursively. Curated collection JSON lives in `Collections`, beside `Media`, not beside
+  the config. The names are case-sensitive on filesystems that distinguish case.
+- The old `roots` array and `collections_dir` configuration settings are no longer accepted.
+  The sole existing installation is migrated separately; startup does not move directories or
+  search the former `MediaViewer` app directory.
+- Use `--folder` for arbitrary, unstructured folders. Standard libraries should contain organized
+  `Media\YYYY\MM\YYYYMMDD-HHMMSS.<id>.<ext>` files and matching metadata. First-run adoption
+  validates this layout; ordinary restarts do not scan/rewrite it as a migration.
 - Use absolute paths native to the machine. Windows JSON accepts `"C:\\Photos\\Library"` or
   `"C:/Photos/Library"`; macOS uses paths such as `"/Users/you/Pictures/Library"`. Python's `os.path`
   handles native separators; no global backslash-to-slash replacement is needed. A Windows drive path
   does not become a Mac path by changing separators: update all configured locations when moving machines.
   Paths are literal, so `~`, `%USERPROFILE%` and `$HOME` are not expanded.
   Relative media paths would depend on the process working directory.
-- Keep `collections_dir` outside the media roots. It is created when a collection is first saved.
-  It holds curated user data, not a disposable cache.
+- `Collections` holds curated user data, not a disposable cache. Do not place it inside `Media`.
 - The directory containing the config must be writable and also receives the caches; choose a local,
   non-synced app directory outside the media roots. Media folders must be writable for editing/sidecars.
   `app_dir` is not a JSON setting: it is derived from the config file's location.
@@ -183,22 +261,24 @@ python server.py --config "C:\MediaViewer\config.json"
 
 ### First-run bootstrap (optional)
 
-Instead of writing the JSON yourself, pass `--default-directory PATH` when the config file does not exist.
-PATH is the **media root itself**, not a parent in which the viewer searches for a particular subfolder.
-Any existing directory works, including local, external-drive and synced folders; OneDrive is not required.
-It is indexed recursively, with its folder name used as the root's display label.
-Collections default to `<config directory>\collections`, caches stay beside the config, and the port is 8765.
-No media folders, filenames or sidecars are changed by creating the config. A missing path or file instead of
-a directory is rejected without writing a config.
+For noninteractive setup, pass `--default-directory PATH` when the config file does not exist.
+PATH is the **library root**, containing `Media` and `Collections`. For an empty existing directory,
+the command creates those two child directories. Otherwise its top-level layout must already contain
+exactly those directories, with conforming managed media and collection metadata. Ordinary OS
+metadata files are ignored. Arbitrary photo folders are rejected with guidance to use `--folder`
+or import into an empty library. Caches stay beside the config, and the port is 8765.
+No existing media, filenames or sidecars are moved or rewritten. A missing path or file instead of
+a directory is rejected without writing a config. This CLI option does not create a missing root;
+use the interactive Create folder option or create the empty directory first.
 
 On macOS, for example:
 
     python3 server.py --default-directory "/Users/you/Pictures/Library"
 
-`--config PATH` can select where the new config and its collections/caches will live. Keep that directory outside
-the media root. Collections are created when first saved; they are user data, so back up them and the config.
-Once the config exists, `--default-directory` is ignored; edit the config to change its roots or collections.
-Existing installations keep their root names, paths, collections and scratch settings unchanged.
+`--config PATH` selects the configuration/cache location, not the library. Keep it separate from
+the library root; `Media` and `Collections` live inside that root. Back up collections and configuration.
+Once the config exists, `--default-directory` is ignored; edit `root` to select another managed library.
+Existing configuration is never rewritten by this option.
 The old OneDrive-specific CLI option has been removed; update any launch commands to use the media directory
 directly. The other scripts that read the config (`warm_thumbnails.py`, `import_saved.py`)
 need it to exist already.
@@ -208,7 +288,7 @@ need it to exist already.
     python server.py --folder "D:\some\folder"
 
 Ignores the config and shows only that folder and its subfolders (as a single root). It cannot be combined with
-`--config` or `--default-directory`, uses the OS temp folder for panorama scratch, and starts at port 8766
+`--config` or `--default-directory`, and starts at port 8766
 (or `--port N`) so it can run
 next to the normal viewer. If that port serves a
 viewer started with the same `--folder`, it prints the existing viewer's URL, opens it in the browser and exits
@@ -217,10 +297,27 @@ tries successive ports until it finds a matching viewer or a free port. `--no-br
 in either case; `--port 0` explicitly requests an OS-assigned free port. Viewers started before this feature need
 one restart before they can be recognised. Normal config-based viewers still fail if their port is occupied.
 
-Nothing is shared with the libraries' caches: its index, thumbnails and converted videos go to
-`%LOCALAPPDATA%\MediaViewer\folder_cache\<tag>`, which holds
-nothing else, so `folder_cache` can be deleted whole at any time. Its own collections (your data, not a cache) are in
-`%LOCALAPPDATA%\MediaViewer\folders\<tag>\collections`, never in the folder itself or in the main collections.
+The toolbar identifies this as **Preview**. Grid/single-photo navigation, date navigation, playback,
+thumbnails, metadata inspection and Rescan remain available. Deletion uses native Trash/Recycle Bin;
+Undo is available only in the same running Preview server. Browsing/deleting does not create sidecars
+or assign IDs. Existing sidecars are deleted/restored with their media. All other editing operations,
+collections, export and import are blocked by both the UI and backend.
+
+Details shows available embedded description and Camera alongside the capture date and location.
+Select **All metadata** to see lens, dimensions, exposure, aperture, ISO and focal length. These values are
+read from already-local images without saving metadata or downloading an online-only original.
+The **All metadata** checkbox is available in both Standard and Preview, including photos without
+saved metadata. It expands the same read-only details in both modes, retaining the normal capture
+date, file, description, camera and location information alongside technical and saved metadata.
+In Standard, **Edit metadata** separately enters editing; Save and Cancel return to the read-only
+view without changing the checkbox. Preview never offers editing. **View metadata** is also a shortcut
+to the expanded view in Preview when saved metadata exists.
+
+Nothing is shared with the library's caches: its index, thumbnails and converted videos go to
+`%LOCALAPPDATA%\MediaMongoose\folder_cache\<tag>`, which holds
+nothing else, so `folder_cache` can be deleted whole at any time. Historical folder-specific collections
+under `%LOCALAPPDATA%\MediaMongoose\folders\<tag>\collections` are preserved but not displayed or edited,
+including when deleting media. They remain user data, not cache.
 Pictures in a folder that is also inside a library get their own thumbnails the first time.
 
 To delete the cache of one folder (it need not exist any more; its collections are kept):
@@ -268,7 +365,7 @@ libraries' cache and are not attributable; they are regenerated on demand if del
 | Trim (Photo view) | **T** or the scissors button on a video asks for a start and end and keeps only that part (see below) |
 | Panorama (grid) | Select two or more photos taken no more than 60 seconds apart between consecutive photos, then **Panorama** |
 | Collections | **C** adds to a collection, "New collection" from the selection; pick one in the top-left list |
-| Side panel | **I** toggles it; "All metadata" edits the sidecar `.json`. Place is always shown as a free-text field; it is only saved with a non-blank value, and clearing a saved place removes it. To add another field, pick a common name (or "Custom…") from the list under the fields and press Add; the name box can still be changed. Tags/people are comma-separated; adding or editing location uses validated `lat, lon`. Toggling keeps the grid where it was |
+| Side panel | **I** toggles it; **All metadata** expands read-only information, including technical photo details. In Standard, **Edit metadata** enters editing separately; Save/Cancel return to read-only and preserve the checkbox. Place is always offered in the editor; only a non-blank value is saved, and clearing it removes the saved place. To add a field, choose a common name (or "Custom…") and press Add. Tags/people are comma-separated; location uses validated `lat, lon`. Toggling keeps the grid where it was |
 
 Panoramic photos (at least twice as wide as tall, or twice as tall as wide) show in full inside their grid tiles,
 with space around them rather than an enlarged, cropped centre. Normal photos and video thumbnails still fill the tile.
@@ -521,13 +618,18 @@ The sidecar keeps the photo's id and collections and records the original as `co
 ## Sidecars, ids and collections
 
 Each photo has an optional `<name>.json` next to it. Collections are JSON files of photo **ids** in the collections
-folder (default `D:\OneDrive\Pictures\Collections`), so they survive photos being moved. Imported media keeps its
+folder (`<root>\Collections`), so they survive photos being moved. Imported media keeps its
 ids; a file without a sidecar gets one the first time it is added to a collection or edited.
 
-In the global collection every file is named `<YYYY>\<MM>\<YYYYMMDD-HHMMSS>.<id>.<lowercase ext>` and has a sidecar
-`<YYYYMMDD-HHMMSS>.<id>.json`; its former file names are kept in the sidecar's `previous_names` list.
-Metadata from Apple Photos is recorded with source `iphoto` (the `iphoto` sidecar field and `date_source`/`location.source`
-values; older records called this `icloud`).
+Under `<root>\Media`, every managed file is named `<YYYY>\<MM>\<YYYYMMDD-HHMMSS>.<id>.<lowercase ext>`
+and has a sidecar `<YYYYMMDD-HHMMSS>.<id>.json`.
+Version-one metadata uses `metadata_version: 1` and a read-only `import_info` array for source provenance.
+Records have a `source`, an `original_filename` when known and optional provider `metadata`.
+New imports can record `import_date`; the one-off historical migration does not invent missing dates
+or full paths. Apple Photos capture evidence is in an `iphoto` source record, not a top-level
+`iphoto` field. Camera Roll origins, old source paths/names and source conflict histories are also
+aggregated there without dropping their recorded values. Existing date corrections remain in
+`date_history`; new-format date edits do not reintroduce a top-level `previous_names` field.
 
 Flickr and Camera Roll media are now merged into the global collection, so their separate roots are not needed.
 Collections supersede the legacy `albums.json` for viewing curated albums. A collection's `source`
@@ -556,12 +658,75 @@ sidecars unread during indexing and grid browsing unless they are known-local, b
 loads its existing sidecar before the original is served. This preserves the media/metadata pair needed for
 rotation, editing and collection membership after an on-demand download.
 
-## One-off imports
+## Import into the managed library
+
+In the Standard grid, select **Import** (also available when the library is empty):
+
+1. Enter the absolute source directory and select **Scan source**. This preflight reads directory
+   information, not original file contents. Review supported/unsupported counts, source size,
+   cloud-only inputs and available destination space.
+2. Select **Copy to library** to authorize copying and any required video conversions. Cloud-only
+   source media/metadata are skipped unless you explicitly enable downloading. Originals and source
+   metadata remain untouched; converted originals are not archived inside the managed library.
+3. If duplicates exist, the job pauses before publishing any imports or merging existing metadata.
+   The first pair is shown once; choose **Prefer existing** or **Prefer incoming** for the whole batch.
+   Only conflicting populated values use that preference; one-sided values survive, and tags/people
+   are combined. Numeric zero and false are preserved as values.
+4. Optionally enable **Apply resolved capture dates** for the whole batch. This is separate from the
+   descriptive metadata preference. Existing manual dates remain authoritative; otherwise a resolved
+   date change moves the media and its metadata together, keeping the canonical ID, date history and
+   collection membership. Unresolved/unsafe items are reported for review, not prompted individually.
+5. Review the final imported, merged, already-imported, skipped, needs-review and failed counts.
+   Issues include unsupported files, missing dates/tools, ambiguous metadata and destination conflicts.
+   Closing the progress window leaves the job running; use Import again to view its latest status.
+   **Cancel import** stops at the next safe item boundary and keeps completed changes. It is not
+   a full-batch Undo. A running conversion/copy is allowed to reach a safe commit point first.
+
+All imports go into `<root>\Media\YYYY\MM\YYYYMMDD-HHMMSS.<id>.<ext>`, not into a currently open
+curated collection. Existing collections are never recreated, pruned or automatically populated by Import.
+Preview instances cannot import or access Standard import jobs.
+
+Duplicate checks compare full current media digests, including duplicates within a single source batch.
+Sizes only narrow candidates. Resized/edited/re-encoded photos are not perceptual duplicates. Verified
+whole-video conversions created by this installation can match their original source using output-bound
+validation evidence; a legacy `converted_from` claim alone is not proof. Full originals and trimmed videos
+remain distinct. Potential matches that need online-only library originals are reported for review instead
+of triggering unapproved destination downloads.
+
+Capture-local clocks/offsets drive the stored date, filename and folders. Uncertain filename/folder/mtime
+dates require review rather than silently becoming authoritative. JPEG, PNG, GIF, HEIC, MOV, MP4, M4V and AVI
+are supported. Videos need FFmpeg/ffprobe installed separately. Playable H.264/HEVC inputs are copied;
+unsupported containers/codecs are converted with the existing validation of codecs, duration,
+capture date/location and complete decode. HEVC may still use the viewer's cached H.264 playback fallback.
+Conversions that could discard extra video/audio/data tracks or flatten HDR/Dolby Vision are skipped
+for review. Sources referencing separate archival track files also require review; those archives are
+never silently discarded or left as broken managed-library references.
+
+### Recovery and concurrency
+
+Jobs, per-item before-images and conversion verification records are saved under `<app_dir>\imports`.
+They are not disposable thumbnail/playback cache. Closing/restarting the server stops at a safe boundary;
+the next Import window offers **Resume import**. After an abrupt interruption, recovery first verifies a
+committed pair or rolls back an unfinished pair before continuing. Source/destination changes are rechecked.
+External edits and uncertain file ownership stop recovery explicitly instead of overwriting user data.
+Recover first before cancelling an interrupted transaction. Completed rows and the frozen import event
+time are reused, so recovery does not repeat completed merges or append duplicate provenance.
+
+An OS-backed lock coordinates import writers for the same library on the same computer/user, including
+different configuration directories. If a job needs recovery from another configuration, its owning
+record's path is reported. Use that configuration to recover it; do not delete the lock/journal to bypass
+the check. This is not a distributed lock across computers/cloud-sync clients. Do not edit the same library
+from another computer during Import.
+
+No full-library or import migration runs automatically at startup. Existing files are not moved merely
+by opening the viewer, and imported source-specific provenance is aggregated into `import_info`.
+
+## Standalone preparation tools
 
 For preparing a new photo/video source, see the
 [prepare-mediaview-import skill](.github/skills/prepare-mediaview-import/SKILL.md).
-It covers dates, sidecars, IDs and video conversion, then offers adding the prepared location
-to `config.json` or merging it into the global collection.
+It covers dates, sidecars, IDs and video conversion, then previewing a prepared location or merging it
+into the managed library's `Media` directory. Prepared sources are not added as extra config roots.
 
 Apple Photos export is documented in [iPhotoExport](iPhotoExport/README.md); preparation and checked copying
 are supplied by `iphoto\plan.py` and `iphoto\copy_plan.py`. Their historical CLI defaults are not portable:
@@ -583,7 +748,7 @@ Safari playback and removable volumes; see the exact status below rather than in
 
 | Area | Current behavior / required work |
 | --- | --- |
-| Local files and configuration | Native absolute paths, spaces/Unicode, case-sensitive directories and literal backslashes are supported. `--folder` and manual config work without OneDrive. The macOS default app directory is `~/Library/Application Support/MediaViewer`; existing installs must be moved manually when changing from an older checkout. |
+| Local files and configuration | Native absolute paths, spaces/Unicode, case-sensitive directories and literal backslashes are supported. `--folder` and manual config work without OneDrive. The macOS default app directory is `~/Library/Application Support/MediaMongoose`; existing installs must be moved manually when changing from an older checkout. |
 | Delete, Undo and trim recovery | macOS uses Foundation's native Trash result URL and restores that exact item, including sidecar pairs, partial batches, collisions and missing parents. If File Provider rejects the Foundation operation, the viewer asks Finder to move the item and captures Finder's exact Trash path instead. Windows `$I/$R` behavior is retained. |
 | iCloud originals | Foundation's ubiquitous-item download-status key is checked before indexing/probing, sidecar identity creation, thumbnail warming, trim and panorama input. An indeterminate iCloud state fails closed. Opening, playing or exporting can intentionally request the original and trigger download. |
 | OneDrive/File Provider originals | macOS `SF_DATALESS` flags and provider-related xattrs fail closed when Foundation does not prove the item local. Trash operations resolve the `~/OneDrive` symlink to its CloudStorage target. Index scans do not hydrate originals or sidecars; explicit opening/playing or deletion downloads and handles the existing sidecar with the media. Browser thumbnail requests reuse cached previews first, then may download the original. |
@@ -604,22 +769,106 @@ Use a fully downloaded disposable copy outside cloud storage. A literal native-p
 uniquely named generated fixtures and are intentionally not part of normal automated tests. The Apple Photos export
 workflow in [iPhotoExport](iPhotoExport/README.md) is separate from viewer cloud-provider and Trash behavior.
 
+## Building standalone previews
+
+Build each target on its native OS/architecture using a dedicated **CPython 3.13 or 3.14**
+environment with Tcl/Tk. Do not install packaging dependencies into a shared Python environment.
+The source workflow above remains separate and can still use its supported Python version.
+
+```powershell
+python -m venv "D:\temp\MediaMongoose-build-env"
+& "D:\temp\MediaMongoose-build-env\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements-build.txt
+& "D:\temp\MediaMongoose-build-env\Scripts\python.exe" -m pip check
+& "D:\temp\MediaMongoose-build-env\Scripts\python.exe" .\build_app.py `
+  --dist-dir "D:\temp\MediaMongoose-release" --work-dir "D:\temp\MediaMongoose-build"
+```
+
+Choose a writable non-synced location on other machines. On macOS, use the equivalent native venv's
+`bin/python` and absolute native output/work paths. The builder refuses nonempty work directories,
+existing release outputs, unsupported architectures and dependency versions that differ from the
+committed [packaging requirements](requirements-build.txt) and [constraints](constraints-build.txt).
+Python itself and its native Tcl/Tk version are recorded by the build environment; pin the interpreter
+as well for reproducible release inputs. This is not a claim of byte-identical signed binaries.
+
+Outputs include a versioned directory/app ZIP, SHA-256 checksum, dependency inventory and bundled
+third-party/Python license files. No FFmpeg/Hugin binaries, personal configs, libraries or import
+jobs are bundled. The builder explicitly includes static browser assets, HEIF native libraries,
+offline geocoding data, Tcl/Tk resources and the needed independent preparation helpers.
+
+The executable has an isolated packaging smoke command. It creates generated media and configurations
+in the OS temp folder, starts/stops both viewers, checks assets, HEIF thumbnails, offline geocoding and
+single-instance activation, then writes a new absolute JSON report. It never opens the default library:
+
+```powershell
+$report = "D:\temp\MediaMongoose-release\smoke-report.json"
+$process = Start-Process "D:\temp\MediaMongoose-release\MediaMongoose\MediaMongoose.exe" `
+  -ArgumentList @("--smoke-test", "`"$report`"") -PassThru -Wait
+Get-Content -LiteralPath $report
+```
+
+On macOS run `MediaMongoose.app/Contents/MacOS/MediaMongoose --smoke-test <absolute report path>`.
+The report must show `success: true` and `frozen: true`. Use a new report path per check.
+The manually triggered [packaging workflow](.github/workflows/package.yml) builds Windows x64 and
+macOS arm64 independently, checks the frozen artifact, and uploads unsigned preview ZIPs/checksums.
+It does not publish signed releases or claim platform parity from mocked tests. Native Mac Finder,
+Trash/provider/Safari and permission tests remain required before a Mac release.
+
 ## Code structure
 
 `server.py` handles HTTP and startup; `application.py` owns viewer workflows, Undo and mutation coordination.
+`launcher.py` provides the native desktop window; `launcher_runtime.py` owns lifecycle and activation,
+sharing Standard setup/recovery loading with the terminal server. `build_app.py` creates native frozen previews.
 `library.py` indexes media and sidecars, while `collection_store.py` manages collection files. `media.py`,
 `rotate.py`, `trim.py`, `panorama.py`, `recycle.py` and the platform helpers handle media and native operations. The
 `repo_modules.py` bridge supplies the Apple Photos preparation helpers without relying on import order;
 `media_metadata.py` contains shared date, GPS, video-probing and import-naming helpers.
+The pure [capture-date policy](capture_dates.py) is shared by date cleanup and Import foundations;
+the original-time preset also uses it before inferring an unknown offset from provider records.
+The [Import metadata contracts](import_metadata.py) prepare version-one metadata, managed paths,
+duplicate identity decisions and batch-preference merges without reading or writing files.
+The historical preparation planner retains its independent output format and compatibility behavior.
 In `static/`, `navigation.js` coordinates the current view and list requests; the view modules render it and
 `actions.js` handles user operations.
+
+### Managed Import foundations (backend only)
+
+The shared foundations are used by the transactional import service and grid Import workflow.
+They do not run automatically or migrate existing metadata.
+
+- Default editable field suggestions are title, description, place, location, tags, people and event.
+  Existing comments, notes and custom values remain accessible in All metadata; none are deleted.
+- New managed metadata preserves an established ID or generates one from the stored representation's
+  full digest. Paths use capture-local time and retain `.jpeg` versus `.jpg`, lowercasing the extension.
+  Source records retain the original absolute path/digest and the UTC import event time.
+- A `MergePolicy` is selected once per batch. Missing values are filled under either preference;
+  zero/false remain real values. Tags/people form a stable union, coordinates stay a whole object,
+  and incompatible custom structures raise a reviewable conflict rather than lose data.
+- Duplicate merges preserve canonical IDs, transformations and collection references. Date updates
+  require a separate batch opt-in and a resolved evidence decision; manual dates are protected.
+  A changed date returns matching relative media/metadata destinations for the future executor.
+  This is a plan for a paired move, not permission to write just the new date.
+- Source records and existing histories are preserved. Replaying a merge with the same source records
+  and event time is idempotent. Date changes record the prior date and path plus the new date, reason
+  and UTC operation time; retained dates do not acquire fake correction events.
+- Exact identity requires current full file digests, not short IDs, filenames or timestamps.
+  Whole-video conversion matches additionally require validation evidence binding the original digest
+  to the current output digest. A historical `converted_from` claim alone is unverified.
+  Trims remain distinct from full originals; perceptual matching is not implemented.
+- Capture evidence keeps known EXIF/QuickTime offsets and unknown local clocks distinct. Conflicting
+  provider records require review, and filename/folder/mtime fallbacks are suggestions, not silently
+  authoritative capture dates. No timezone is inferred from the current computer or GPS alone.
+
+The job/executor freezes and persists the import event time, validates conversion outputs,
+revalidates files/collisions and commits/recovers media/metadata pairs. These pure functions do not
+perform those filesystem or conversion operations. Legacy source adapters must place provider data
+inside `import_info`; this is not an automatic migration of legacy library fields.
 
 ## Tests
 
 Run from the repository root, with the Python requirements installed; use a current Node.js for frontend tests.
 Tests must use scratch roots/copies and mocked Trash operations, never a real library or Trash.
 
-    python -m unittest test_media_metadata test_library test_collection_store test_server test_imports test_rotate test_recycle test_platform
+    python -m unittest test_media_metadata test_library test_library_layout test_collection_store test_server test_imports test_import_foundations test_import_service test_launcher test_rotate test_recycle test_platform
     python -m unittest discover -s iphoto -p test_plan.py
     node --experimental-vm-modules --test frontend.test.cjs
 
@@ -635,6 +884,7 @@ explicitly when doing imports.
 
 This project was moved from `random_sessions/viewer` to the root of
 [MediaMongoose](https://github.com/skottmckay/MediaMongoose). Update checkout paths and launcher commands;
-the application still uses its existing `MediaViewer` config/cache directories and configured media/collections.
-No personal config or media is moved or renamed. Historical batch plans, logs and ZIP bundles remain in the
+the application now uses `MediaMongoose` config/cache directories and one managed library root.
+The existing local installation's directory moves were performed manually; there is no automatic migration.
+Historical batch plans, logs and ZIP bundles remain in the
 old repository and are not required to run the viewer or export new Apple Photos media.

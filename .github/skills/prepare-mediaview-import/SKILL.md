@@ -9,10 +9,11 @@ Use this skill when importing external media, preparing a new library root, or m
 photo/video source into the global collection. Prepare and verify the batch first, then let the
 user choose:
 
-1. Keep it at its prepared location and add that location to the viewer's `config.json`.
-2. Merge it into the global collection selected from the active config.
+1. Keep it at its prepared location and inspect it with `--folder`, without changing configuration.
+2. Merge it into `<root>\Media`, using the one library root in the active config.
 
-Do not silently choose a destination, rewrite the config, or delete source files.
+Do not silently choose a destination, rewrite the config, or delete source files. The config has a
+single `root`, with `Media` and `Collections` children; adding another root is no longer supported.
 
 ## Handoff to another installation
 
@@ -32,24 +33,25 @@ from the active config rather than assuming a library location.
 
 - Viewer: [README.md](../../../README.md),
   [server.py](../../../server.py), [config.py](../../../config.py).
-- Default active config: `%LOCALAPPDATA%\MediaViewer\config.json`, outside the repository.
+- Default active config: `%LOCALAPPDATA%\MediaMongoose\config.json`, outside the repository.
   `--config PATH` selects another config; identify which config the user's viewer actually uses.
-  On macOS the current default is `~/Library/Application Support/MediaViewer/config.json`.
+  On macOS the current default is `~/Library/Application Support/MediaMongoose/config.json`.
   A missing config can be created with
-  `python .\server.py --default-directory "<existing media directory>"`; that exact directory
-  becomes the root, and collections default to `<config directory>\collections`.
+  `python .\server.py --default-directory "<empty library directory>"`; it gets `Media` and
+  `Collections` children. The config contains `root`, not `roots` or `collections_dir`.
   An existing config is never rewritten.
-- Re-read the active config each time and ask which root is the global import destination if unclear.
-  Root names are display labels, not extra directories; renaming a root changes viewer item keys and
-  index-cache keys (`<root name>\<rel>`), but not media IDs or collections.
+- Re-read the active config each time and use `<root>\Media` as the import destination.
+  The display label is derived from the root directory name; changing it changes viewer item keys
+  and index-cache keys, but not media IDs or collections.
   Existing roots may already contain merged sources; do not recreate old roots or reimport exports.
   `saved:<folder>` collections can reference
   the retained originals rather than duplicate trip exports.
   A configured root may live inside cloud storage and become online-only after upload.
   Do not hash/probe online-only files without approval to download them.
-- Apple Photos metadata is labelled `iphoto` (not `icloud`, which is only the storage service):
-  the `iphoto`/`iphoto_assets`/`iphoto_asset_uuids` sidecar fields and `date_source`/
-  `location.source` value `"iphoto"`. Use that label for future Apple Photos imports.
+- Apple Photos metadata is labelled `iphoto` (not `icloud`, which is only the storage service).
+  Migrated sidecars use `metadata_version: 1` and `import_info` records with `source: "iphoto"`
+  and provider `metadata`. Preserve capture UTC/offset evidence there; do not reintroduce top-level
+  `iphoto`/`iphoto_assets`/`iphoto_asset_uuids` fields. `date_source`/`location.source` can still be `"iphoto"`.
 - Index, thumbnail and playback-conversion caches live beside the config, not in the media tree.
 - The viewer recursively indexes roots and combines them into one capture-date-sorted list,
   with root name and path as tie-breakers. It does not require an organized folder layout.
@@ -60,17 +62,17 @@ from the active config rather than assuming a library location.
 
 ### Layout and capture dates
 
-The global collection uses normalized names, each with a sidecar:
+The global collection's `Media` directory uses normalized names, each with a sidecar:
 
 ```text
-<configured global root>\<YYYY>\<MM>\<YYYYMMDD-HHMMSS>.<id>.<lowercase ext>
-<configured global root>\<YYYY>\<MM>\<YYYYMMDD-HHMMSS>.<id>.json
+<root>\Media\<YYYY>\<MM>\<YYYYMMDD-HHMMSS>.<id>.<lowercase ext>
+<root>\Media\<YYYY>\<MM>\<YYYYMMDD-HHMMSS>.<id>.json
 ```
 
 Example: `2005\12\20051201-174900.120511261.jpg` with `20051201-174900.120511261.json`.
 The timestamp is the sidecar's `date_taken`; the ID is the sidecar `id` (16 hex digits, or a
 legacy numeric Flickr ID). Keep `.jpeg` versus `.jpg`; only lowercase the extension. Every
-former basename goes in the sidecar's append-only `previous_names` list, so source text
+former source name is preserved in the sidecar's read-only `import_info` array, so source text
 such as Flickr's `img_4693jpg_120511261_o` is retained in metadata rather than the filename.
 
 A prepared batch, before merging, uses
@@ -300,11 +302,9 @@ plan error and account for every excluded file before copying.
 
 Important limitations:
 
-- `--flickr` is a historical name for **one** duplicate-reference tree. The example checks the
-  global collection, not all configured roots. Independently compare full digests against the
-  remaining relevant roots, plus original digests in existing `converted_from` and `trimmed_from`
-  records (`plan.py` reads both for the reference tree's sidecars).
-  Do not claim a complete dedupe merely because this command succeeded.
+- `--flickr` is a historical name for one duplicate-reference tree. Point it at `<root>\Media`.
+  Include original digests in existing `converted_from` and `trimmed_from` records in the review
+  (`plan.py` reads both). A trim is not proof that a complete original is redundant.
 - `--sidecars needed` does **not** force a sidecar just for conversion. If any planned video
   conversion needs its identity/provenance retained, rerun with `--sidecars all`.
 - The planner accepts an existing same-size media destination (and any existing converted
@@ -362,46 +362,30 @@ Test thumbnails, whole-photo display, video picture/audio, capture dates and met
 Folder-mode collections do not automatically become main-library collections.
 
 Present the verified counts, date range, excluded/duplicate files, conversions, and unresolved
-decisions. Ask the user to choose **add this prepared location to config** or **merge into the approved
-global root from the active config**, showing its actual path. If the user already explicitly chose, honor that choice.
+decisions. Ask the user to choose **keep/preview this prepared location** or **merge into the approved
+`<root>\Media` directory**, showing its actual path. If the user already explicitly chose, honor it.
 
-### 4A. Keep the prepared location and add it to config
+### 4A. Keep and preview the prepared location
 
-Ensure the location is permanent/available and writable when sidecars or viewer edits are
-needed. If the prepared path was temporary, agree on its permanent location first.
-
-Back up the active config and append one entry to its existing `roots` array:
-
-```json
-{"name": "New batch", "path": "<permanent prepared directory>"}
-```
-
-This is an entry, **not a replacement config**. Preserve all existing roots, `collections_dir`,
-port and other settings. Root names must be unique ignoring case. Avoid duplicate or overlapping
-root paths: the viewer indexes a file once per root and does not dedupe the all-media grid.
-If an existing root already covers the location, no new entry is needed.
-Parse/validate the edited JSON with `config.from_dict` before publishing it.
-
-Restart the affected viewer to load changed roots; Rescan alone does not reload the config.
-Use the user's actual config/port, not an assumed default. Confirm the new media are indexed.
-Preserve or explicitly migrate any collections created during folder-mode validation, keeping
-their IDs and avoiding collection-file collisions.
+Agree on a permanent location if the prepared path was temporary. Use `--folder` for inspection;
+do not append it to the config. There is only one managed library root.
 
 ### 4B. Merge into the global collection
 
-Re-read the active config and confirm the global destination's current path.
-Keep `YYYY\MM` directly beneath that root, with no new source-specific top-level folder.
+Re-read the active config and confirm `<root>\Media` as the destination.
+Keep `YYYY\MM` directly beneath `Media`, with no new source-specific top-level folder.
 
 Build a final source-to-target mapping from the **prepared files**. Do not rerun the raw planner
 on them: that can double-prefix names, lose sidecar fields and change converted-media IDs.
 Recheck duplicates and collisions because the global library may have changed during preparation.
 Target names use the normalized global form above: every imported file needs a sidecar with its
-ID, the prepared basename is appended to `previous_names` and `file` is set to the new name.
+ID, the original/prepared names are preserved in `import_info` and `file` is set to the new name.
 Check both media and sidecar targets case-insensitively, including the shared
 `<timestamp>.<id>` stem across extensions.
 
-- Compare full digests against existing media, `converted_from.sha256` and `trimmed_from.sha256`.
-  A renamed, converted or trimmed duplicate must not be imported again.
+- Compare full digests against existing media and verified whole-video `converted_from.sha256`.
+  `trimmed_from.sha256` is lineage evidence, not proof the full original is redundant; preserve both
+  unless the user explicitly approves otherwise.
 - Exact asset timestamps and camera models are candidate evidence, not sufficient proof by
   themselves. Verify picture/video content, or obtain a decision for edited crops, selected
   frames and trimmed videos. Distinct-looking photos can share a copied timestamp.
@@ -420,15 +404,13 @@ Check both media and sidecar targets case-insensitively, including the shared
   Verify sidecar content, `file`, date/mtime, exact added counts and collection resolution.
   Existing files elsewhere in the global tree must remain untouched.
 
-The configured global root already covers these files; do not add the batch as another root.
+The configured library's `Media` directory already covers these files; do not add another root.
 Use Rescan for new media in an unchanged root (`POST /api/rescan`) and wait until
 `GET /api/status` reports `state: "ready"` with no unexpected missing roots. Check the actual
 added items/date range, not just a total count that could change through concurrent user edits.
 Non-GET viewer API requests require the `X-Viewer: 1` header.
-If a configured source root was moved into the global tree, update/remove only its obsolete
-entry after verification and approval, preventing double indexing.
-Restart to load changed roots, with approval: a live viewer's in-memory Undo history is cleared
-on restart, although its Recycle Bin files remain.
+Restart only if configuration changed, with approval: a live viewer's in-memory Undo history
+is cleared on restart, although its Recycle Bin files remain.
 
 Renaming media already in a root needs no restart: Rescan picks up the new paths. Thumbnail,
 HEIC display and playback-conversion caches are keyed by path, size, mtime and sidecar rotation

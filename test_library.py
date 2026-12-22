@@ -83,6 +83,20 @@ class PickSidecarsTests(unittest.TestCase):
         self.assertEqual(out, {"a.jpg": (None, "a.jpg.json"), "a.png": ("a.json", "a.json")})
 
 
+class ImageDetailsTests(unittest.TestCase):
+    def test_malformed_exposure_is_reported_without_hiding_dimensions_and_valid_fields(self):
+        exif = mock.Mock()
+        exif.get.return_value = None
+        exif.get_ifd.return_value = {0x829A: float("nan"), 0x829D: "invalid", 0x8827: 200}
+        output = io.StringIO()
+        with redirect_stderr(output):
+            details = library.image_details(types.SimpleNamespace(size=(40, 20)), exif, "camera.jpg")
+        self.assertEqual(details, {"width": 40, "height": 20, "iso": 200})
+        self.assertIn("exposure_time", output.getvalue())
+        self.assertIn("aperture", output.getvalue())
+        self.assertIn("camera.jpg", output.getvalue())
+
+
 class IndexTestCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -97,9 +111,8 @@ class IndexTestCase(unittest.TestCase):
         return path
 
     def make_index(self, *roots):
-        cfg = config.from_dict({"roots": [{"name": n, "path": p} for n, p in roots],
-                                "collections_dir": os.path.join(self.tmp, "collections")},
-                               app_dir=os.path.join(self.tmp, "app"))
+        cfg = config.Config([config.Root(n, p) for n, p in roots], os.path.join(self.tmp, "collections"),
+                            app_dir=os.path.join(self.tmp, "app"))
         index = library.Index(cfg, ffprobe="")
         index.scan()
         return index

@@ -143,6 +143,17 @@ class DateCleanupTests(IndexTestCase):
         self.index.scan()
         self.assertEqual(self.index.items[0].date.isoformat(), row["date"])
 
+    def test_migrated_provider_evidence_still_resolves_capture_timezone(self):
+        _, sidecar = self.fixture(original_date_taken="2017-01-15T09:28:36")
+        data = library.read_sidecar(sidecar)
+        data["import_info"] = [{"source": "iphoto", "metadata": data.pop("iphoto")}]
+        data["metadata_version"] = 1
+        library.write_json(sidecar, data)
+        row, = self.plan()["entries"]
+        self.assertEqual(row["status"], "change")
+        self.assertEqual(row["date"], "2017-01-15T09:28:36+09:00")
+        self.assertEqual(row["timezone_source"], "matched_local_utc")
+
     def test_midnight_month_relocation_and_unorganized_prefix_rules(self):
         old, _ = self.fixture("2017/01/20170101-003000.id.jpg", "2017-01-01T00:30:00",
                               "2016:12:31 17:30:00", offset="-07:00",

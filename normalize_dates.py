@@ -20,15 +20,14 @@ from pathlib import Path
 from PIL import Image
 
 import application
+import capture_dates
 import config
 import library
 import media_metadata as metadata
 from json_files import write_json
 
 PLAN_VERSION = 1
-LEGACY_PROTECTION_HOURS = 48
-MATCH_SECONDS = 2
-SMALL_DIFFERENCE_SECONDS = 5 * 60
+SMALL_DIFFERENCE_SECONDS = capture_dates.SMALL_DIFFERENCE_SECONDS
 
 
 def _date(value):
@@ -36,25 +35,15 @@ def _date(value):
     return when if library.valid_date(when) else None
 
 
-def _clock_difference(a, b):
-    return abs((metadata.capture_clock(a) - metadata.capture_clock(b)).total_seconds())
-
-
-def _disagrees(seconds):
-    return seconds > MATCH_SECONDS and seconds >= SMALL_DIFFERENCE_SECONDS
-
-
 def choose_date(data, path, kind, ffprobe=None):
     """Choose the preferred source for differences under five minutes; flag larger conflicts."""
     current = _date(data.get("date_taken"))
-    if current is None:
-        return {"status": "unresolved", "reason": "missing or invalid sidecar capture date"}
-    if data.get("date_source") == "manual":
-        return {"status": "protected_manual", "reason": "explicit manual date is authoritative"}
+    if current is None or data.get("date_source") == "manual":
+        return capture_dates.choose_date(data, kind, tolerance=SMALL_DIFFERENCE_SECONDS)
+    container = None
     if kind == "image":
         with metadata.image_warnings(path, "planning capture-date cleanup"), Image.open(path) as image:
             embedded = metadata.exif_capture(image.getexif())
-        instant = None
     else:
         if not ffprobe:
             return {"status": "unresolved", "reason": "ffprobe is unavailable"}
@@ -63,64 +52,8 @@ def choose_date(data, path, kind, ffprobe=None):
             raise ValueError(found["error"])
         embedded = _date(found["tags"].get("com.apple.quicktime.creationdate"))
         container = _date(found["tags"].get("creation_time", "").split(";")[0])
-        instant = container if container and container.tzinfo else None
-        if embedded is None and container and container.tzinfo is None:
-            embedded = container
-    embedded = embedded if library.valid_date(embedded) else None
-    original = _date(data.get("original_date_taken"))
-    reference = embedded or original
-    if reference and _clock_difference(current, reference) > LEGACY_PROTECTION_HOURS * 3600:
-        return {"status": "protected_legacy", "reason": "sidecar differs by >48 hours; preserve and review"}
-    apple = data.get("iphoto") or {}
-    if not isinstance(apple, dict):
-        return {"status": "unresolved", "reason": "invalid Apple Photos provenance"}
-    apple_time = _date(apple.get("date_taken"))
-    ignored_container = None
-    if apple_time and apple_time.tzinfo:
-        if instant and _disagrees(abs((instant - apple_time).total_seconds())):
-            if (kind == "video" and embedded and embedded.tzinfo
-                    and not _disagrees(abs((embedded - apple_time).total_seconds()))):
-                ignored_container = instant.isoformat()
-            else:
-                return {"status": "unresolved", "reason": "Apple and container instants disagree"}
-        instant = apple_time
-    source = "exif" if kind == "image" else "video"
-    if embedded and embedded.tzinfo:
-        if instant and _disagrees(abs((embedded - instant).total_seconds())):
-            return {"status": "unresolved", "reason": "embedded offset and source instant disagree"}
-        chosen, zone_source = embedded, "embedded"
-    elif embedded or original:
-        chosen = embedded or original
-        if embedded and original and _disagrees(_clock_difference(embedded, original)):
-            return {"status": "unresolved", "reason": "embedded and saved original clocks disagree"}
-        offset = metadata.match_capture_offset(chosen, instant, SMALL_DIFFERENCE_SECONDS)
-        if offset and _disagrees(abs((chosen.replace(tzinfo=offset) - instant).total_seconds())):
-            offset = None
-        if instant and offset is None:
-            return {"status": "unresolved", "reason": "local/UTC pair does not establish a plausible offset"}
-        if offset:
-            chosen, zone_source = chosen.replace(tzinfo=offset), "matched_local_utc"
-        elif apple_time and apple_time.tzinfo and not _disagrees(_clock_difference(chosen, apple_time)):
-            chosen, zone_source = chosen.replace(tzinfo=apple_time.tzinfo), "iphoto"
-        elif current.tzinfo and not _disagrees(_clock_difference(chosen, current)):
-            chosen, zone_source = chosen.replace(tzinfo=current.tzinfo), data.get("date_timezone_source", "sidecar")
-        else:
-            zone_source = None
-            if _disagrees(_clock_difference(current, chosen)):
-                return {"status": "unresolved", "reason": "conflicting local clocks without timezone evidence"}
-    elif apple_time and apple_time.tzinfo and apple_time.utcoffset() != dt.timedelta(0):
-        chosen, source, zone_source = apple_time, "iphoto", "iphoto"
-    else:
-        return {"status": "leave_as_is", "reason": "capture-local time unknown; GPS alone requires confirmation"}
-    if not embedded and original:
-        source = data.get("date_source", "sidecar")
-    value = chosen.isoformat(timespec="seconds")
-    result = {"status": "candidate", "reason": "preferred capture source; differences under five minutes accepted",
-              "date": value, "source": source, "timezone_source": zone_source}
-    if ignored_container is not None:
-        result["reason"] = "QuickTime and Apple capture times agree; conflicting container creation date ignored"
-        result["ignored_container_date"] = ignored_container
-    return result
+    return capture_dates.choose_date(data, kind, embedded=embedded, container=container,
+                                     tolerance=SMALL_DIFFERENCE_SECONDS)
 
 
 def _inside(root, rel):

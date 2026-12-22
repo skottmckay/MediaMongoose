@@ -41,6 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import media_metadata as fo  # noqa: E402
 from json_files import write_json  # noqa: E402
 import photo_id  # noqa: E402
+import programs  # noqa: E402
 
 NATIVE_CONTAINERS = {".mp4", ".m4v", ".mov"}
 NATIVE_VIDEO = {"h264", "hevc"}
@@ -68,9 +69,9 @@ def mp4_name(name):
 
 
 def tools(ffmpeg=None, ffprobe=None):
-    ffmpeg, ffprobe = ffmpeg or shutil.which("ffmpeg"), ffprobe or shutil.which("ffprobe")
+    ffmpeg, ffprobe = ffmpeg or programs.find("ffmpeg"), ffprobe or programs.find("ffprobe")
     if not (ffmpeg and ffprobe):
-        raise ConversionError("ffmpeg and ffprobe must be on PATH")
+        raise ConversionError("ffmpeg and ffprobe were not found; install FFmpeg and restart the viewer")
     return ffmpeg, ffprobe
 
 
@@ -131,7 +132,8 @@ def check(found, path, ffmpeg, ffprobe):
     if reads_as(got) != reads_as(found):
         problems.append("date/place read as %s, original %s" % (reads_as(got), reads_as(found)))
     decode = subprocess.run([ffmpeg, "-v", "error", "-xerror", "-i", path, "-f", "null", "-"],
-                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+                            capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            **programs.subprocess_options())
     if decode.returncode or decode.stderr.strip():
         problems.append("does not decode cleanly: %s" % decode.stderr.strip()[-300:])
     return problems
@@ -148,7 +150,7 @@ def convert(src, out, ffmpeg=None, ffprobe=None, found=None):
     tmp = "%s.%s.tmp" % (out, uuid.uuid4().hex[:8])
     try:
         proc = subprocess.run(command(ffmpeg, src, tmp, found), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace")
+                              encoding="utf-8", errors="replace", **programs.subprocess_options())
         if proc.returncode:
             raise ConversionError("ffmpeg failed on %s: %s" % (src, proc.stderr.strip()[-300:]))
         problems = check(found, tmp, ffmpeg, ffprobe)

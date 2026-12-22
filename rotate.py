@@ -24,6 +24,7 @@ import uuid
 from PIL import Image, ImageChops
 from PIL.PngImagePlugin import PngInfo
 
+import programs
 from repo_modules import media_metadata, video_convert
 
 ORIENTATION = 0x0112
@@ -43,7 +44,8 @@ class VideoRotationError(ValueError):
 
 
 def _video_run(args):
-    proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          **programs.subprocess_options())
     if proc.returncode:
         raise VideoRotationError("Video rotation failed: %s" % (proc.stderr.strip()[-1000:] or "tool failed"))
     return proc.stdout

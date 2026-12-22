@@ -22,6 +22,7 @@ import collections
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -37,6 +38,7 @@ from PIL import Image
 
 import places
 import programs
+from capture_dates import valid_date
 from json_files import read_sidecar, write_json
 from repo_modules import media_metadata as fo, photo_id
 
@@ -49,7 +51,8 @@ OFFLINE, RECALL_ON_DATA_ACCESS = 0x1000, 0x400000
 # all on disk. A OneDrive placeholder shows RECALL_ON_DATA_ACCESS (and no data on disk).
 OFFLINE_ATTRS = OFFLINE | RECALL_ON_DATA_ACCESS
 MAC_DATALESS = getattr(stat, "SF_DATALESS", 0x40000000)
-READONLY_FIELDS = ("id", "file", "type", "date_taken", "date_source", "converted_from", "trimmed_from", "panorama_from")
+READONLY_FIELDS = ("id", "file", "type", "date_taken", "date_source", "converted_from", "trimmed_from", "panorama_from",
+                   "import_info", "metadata_version")
 INFERRED_SOURCES = {"flickr", "inferred", "filename_date", "folder", "mtime"}
 CACHE_VERSION = 4
 
@@ -182,10 +185,6 @@ def sidecar_describes(folder, sidecar_name, media_name, available=None):
 
 # ---- dates ---------------------------------------------------------------------------------
 
-def valid_date(when):
-    return bool(when) and fo.MIN_YEAR <= when.year <= dt.date.today().year + 1
-
-
 def date_from_name(name):
     """(datetime, source) from a file name, or None. iOS names retain UTC; capture zone is unknown."""
     stem = os.path.splitext(name)[0]
@@ -233,14 +232,43 @@ def clean_text(value):
     return value.strip("\x00 \t\r\n") if isinstance(value, str) else ""
 
 
-def probe_image(path):
-    """{'taken', 'location', 'description'}; empty values when the file has no EXIF or is unreadable."""
+def image_details(image, exif, path):
+    detail = exif.get_ifd(0x8769)
+    width, height = image.size
+    if exif.get(0x0112) in (5, 6, 7, 8):
+        width, height = height, width
+    result = {"width": width, "height": height}
+    for name, value in (("camera_make", exif.get(0x010F)), ("camera_model", exif.get(0x0110)),
+                        ("lens", detail.get(0xA434))):
+        text = clean_text(value)
+        if text:
+            result[name] = text
+    for name, tag in (("exposure_time", 0x829A), ("aperture", 0x829D), ("iso", 0x8827),
+                      ("focal_length", 0x920A)):
+        if tag not in detail:
+            continue
+        try:
+            value = float(detail[tag])
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError("expected a positive finite number")
+        except (TypeError, ValueError, ZeroDivisionError, OverflowError) as error:
+            print("Could not read image %s for %s: %s" % (name, path, error), file=sys.stderr)
+            continue
+        result[name] = value
+    return result
+
+
+def probe_image(path, *, include_details=False):
+    """Capture metadata, optionally with display details; unreadable files return empty values."""
     try:
         with fo.image_warnings(path, "reading image metadata"), Image.open(path) as im:
             exif = im.getexif()
-            return {"taken": fo.exif_capture(exif),
-                    "location": fo.exif_location(exif.get_ifd(0x8825)),
-                    "description": clean_text(exif.get(0x010E))}
+            result = {"taken": fo.exif_capture(exif),
+                      "location": fo.exif_location(exif.get_ifd(0x8825)),
+                      "description": clean_text(exif.get(0x010E))}
+            if include_details:
+                result["details"] = image_details(im, exif, path)
+            return result
     except Exception as e:  # a damaged file must not stop the scan; it simply has no EXIF
         print("Could not read image metadata for %s: %s: %s" % (path, type(e).__name__, e), file=sys.stderr)
         return {"taken": None, "location": None, "description": ""}
@@ -568,7 +596,8 @@ class Index:
             if valid_date(apple):
                 when, source = apple, "video"
         return places.normalize_metadata(
-            {"id": photo_id.photo_id(digest), "title": "", "description": description, "type": item.kind,
+            {"id": photo_id.photo_id(digest), "metadata_version": 1, "import_info": [],
+             "title": "", "description": description, "type": item.kind,
              "file": os.path.basename(item.path), "date_taken": when.isoformat(timespec="seconds"),
              "date_source": source, "location": location})
 

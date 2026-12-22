@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import warnings
+import programs
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -50,6 +51,34 @@ UTC_OFFSET = re.compile(r"([+-])(\d\d):?(\d\d)")
 def load_json(path):
     with open(path, encoding="utf-8-sig") as f:
         return json.load(f)
+
+
+def source_records(data, source):
+    """Read all distinct provider records, including unmigrated import inputs."""
+    found = []
+    if source in data:
+        value = data[source]
+        if not isinstance(value, dict):
+            raise ValueError("%s provenance must be an object" % source)
+        found.append(value)
+    records = data.get("import_info", [])
+    if not isinstance(records, list):
+        raise ValueError("import_info must be a list")
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("import_info entries must be objects")
+        if record.get("source") == source and "metadata" in record:
+            value = record["metadata"]
+            if not isinstance(value, dict):
+                raise ValueError("%s source metadata must be an object" % source)
+            if value not in found:
+                found.append(value)
+    return found
+
+
+def source_metadata(data, source):
+    records = source_records(data, source)
+    return records[0] if records else {}
 
 
 def parse_exif_datetime(value):
@@ -200,7 +229,7 @@ def playback_streams(streams):
 
 def probe_video(path, ffprobe):
     proc = subprocess.run([ffprobe, "-v", "quiet", "-print_format", "json", "-show_format",
-                           "-show_streams", path], capture_output=True, text=True)
+                           "-show_streams", path], capture_output=True, text=True, **programs.subprocess_options())
     if proc.returncode:
         return {"error": "ffprobe exit code %d" % proc.returncode}
     info = json.loads(proc.stdout)
@@ -217,7 +246,7 @@ def probe_video(path, ffprobe):
     return {"tags": tags, "location": parse_iso6709(tags.get("com.apple.quicktime.location.iso6709")),
             "vcodec": video.get("codec_name") if video else None,
             "acodec": audio.get("codec_name") if audio else None,
-            "audio_stream": audio.get("index") if audio else None, "duration": duration}
+            "audio_stream": audio.get("index") if audio else None, "duration": duration, "streams": streams}
 
 
 def dest_names(dest, filename, when):

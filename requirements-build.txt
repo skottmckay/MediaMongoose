@@ -1,0 +1,8 @@
+# Install in a dedicated Python 3.13 or 3.14 environment. Runtime source installs stay unchanged.
+-r requirements.txt
+-c constraints-build.txt
+
+# This release supports standard (non-free-threaded) CPython 3.14 as well as 3.13.
+PyInstaller==6.16.0
+pyinstaller-hooks-contrib==2025.9
+setuptools==80.9.0

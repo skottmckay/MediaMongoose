@@ -2,6 +2,7 @@ const KEY = 'mediaviewer.settings';
 const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
 
 export const state = {
+  capabilities: null,  // supplied by the server, never persisted
   roots: [],
   items: [],            // rows for the list on screen: {key, iso, day, video, root, flags, ver}
   collection: null,     // {id, name, count, missing} while a collection is shown, else null
@@ -33,6 +34,7 @@ export function emit(event, ...args) {
 }
 
 export const current = () => state.items[state.cur] || null;
+export const can = capability => state.capabilities?.[capability] === true;
 
 export function parseRows(rows) {
   return rows.map(([key, iso, video, root, flags, ver]) => ({key, iso, day: iso.slice(0, 10), video: !!video, root, flags, ver}));

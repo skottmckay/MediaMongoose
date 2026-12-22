@@ -59,6 +59,19 @@ class ImageWarningTests(unittest.TestCase):
         self.assertIn("UserWarning: unrelated warning", unrelated_line)
 
 
+class ProvenanceTests(unittest.TestCase):
+    def test_provider_capture_evidence_survives_migration(self):
+        apple = {"date_taken": "2017-01-15T00:28:36Z", "original_filename": "IMG_1234.JPG"}
+        self.assertEqual(metadata.source_metadata({"iphoto": apple}, "iphoto"), apple)
+        self.assertEqual(metadata.source_metadata({"import_info": [
+            {"source": "filesystem", "original_filename": "other.jpg"},
+            {"source": "iphoto", "metadata": apple},
+        ]}, "iphoto"), apple)
+        for records in ({}, [None], [{"source": "iphoto", "metadata": []}]):
+            with self.subTest(records=records), self.assertRaises(ValueError):
+                metadata.source_metadata({"import_info": records}, "iphoto")
+
+
 class DateTests(unittest.TestCase):
     def test_exif_junk_is_rejected(self):
         self.assertIsNone(metadata.parse_exif_datetime("\x00" * 19))
