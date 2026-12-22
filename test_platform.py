@@ -1,3 +1,4 @@
+import errno
 import os
 import posixpath
 import sys
@@ -94,6 +95,19 @@ class NativeTrashTests(unittest.TestCase):
                 mock.patch.object(macos.subprocess, "run", return_value=completed):
             with self.assertRaisesRegex(OSError, "permission denied; Finder also could not move it"):
                 macos.trash("/Users/me/OneDrive/mv.jpg")
+
+
+class MacPublicationTests(unittest.TestCase):
+    def test_native_exclusive_rename_surfaces_a_destination_collision(self):
+        source, destination = "staging file.tmp", "destination.jpg"
+        with mock.patch.object(macos.ctypes, "CDLL") as library, \
+                mock.patch.object(macos.ctypes, "get_errno", return_value=errno.EEXIST):
+            rename = library.return_value.renamex_np
+            rename.return_value = -1
+            with self.assertRaises(FileExistsError) as error:
+                macos.rename_exclusive(source, destination)
+        rename.assert_called_once_with(os.fsencode(source), os.fsencode(destination), 4)
+        self.assertEqual(error.exception.filename2, destination)
 
 
 class ProgramDiscoveryTests(unittest.TestCase):

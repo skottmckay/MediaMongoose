@@ -257,7 +257,8 @@ class MacTrashTests(unittest.TestCase):
         self.assertEqual(self.read(collision), b"new")
 
 
-@unittest.skipUnless(WINDOWS, "the Recycle Bin is a Windows thing")
+@unittest.skipUnless(WINDOWS and os.environ.get("MEDIAMONGOOSE_TEST_REAL_TRASH") == "1",
+                     "real Windows Recycle Bin testing requires explicit opt-in")
 class RealBinTest(unittest.TestCase):
     def test_a_file_sent_to_the_recycle_bin_comes_back(self):
         from send2trash import send2trash

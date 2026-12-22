@@ -82,6 +82,11 @@ def managed_paths(root, date_taken, identity, extension):
     return os.path.join(root, "Media", media), os.path.join(root, "Media", sidecar)
 
 
+def archive_relocation_blocked(data, old_path, new_path):
+    return ("extra_tracks_archive" in data and data["extra_tracks_archive"] is not None
+            and os.path.dirname(old_path) != os.path.dirname(new_path))
+
+
 def _json(value):
     try:
         return json.dumps(value, sort_keys=True, allow_nan=False)

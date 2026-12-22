@@ -1,4 +1,4 @@
-"""Metadata and Trash operations that are safe for macOS File Provider placeholders."""
+"""Metadata, file publication, and Trash operations on macOS."""
 import ctypes
 import os
 import subprocess
@@ -62,6 +62,18 @@ def availability(path):
     if any("fileprovider" in name or "onedrive" in name or name.startswith("com.microsoft") for name in names):
         return "unknown"
     return "local"
+
+
+def rename_exclusive(source, destination):
+    """Atomically rename without overwriting on a macOS volume."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = libc.renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    rename_excl = 0x00000004  # Darwin RENAME_EXCL
+    if rename(os.fsencode(source), os.fsencode(destination), rename_excl) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), os.fspath(source), None, os.fspath(destination))
 
 
 def trash(path):

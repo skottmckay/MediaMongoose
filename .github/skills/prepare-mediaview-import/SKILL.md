@@ -49,7 +49,8 @@ It does not create sidecars or assign IDs, and deletion still affects real files
    or **Prefer incoming** choice for the whole batch. Missing values survive either preference;
    zero/false remain real values. Tags/people form a stable union and coordinates stay a whole object.
 5. The separate **Apply resolved capture dates** checkbox is one batch opt-in, not a per-file prompt.
-   It does not derive from descriptive preference, and existing manual dates stay protected.
+   It does not derive from descriptive preference. Existing manual dates stay protected; report
+   protected large differences and moves that would break track-archive references.
 6. Review imported/merged/already-imported/skipped/needs-review/failed counts and individual issues.
    Uncertain dates, risky conversions, ambiguous identities and collisions are not silently accepted.
 7. Closing progress leaves the job running. Cancel stops at a safe item boundary and keeps completed

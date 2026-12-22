@@ -164,7 +164,7 @@ def make_plan(roots, previous=None):
                             continue
                         item = _item(root, number, row["rel"], path, sidecar, data)
                         target, _, _ = app._date_target(item, app._capture_date(row["date"]))
-                        app._check_date_target(item, target)
+                        app._check_date_target(item, target, data)
                         row.update(target_rel=target.rel,
                                    sidecar_rel=os.path.relpath(sidecar, root.path),
                                    target_sidecar_rel=os.path.relpath(target.sidecar_target, root.path))
@@ -225,7 +225,7 @@ def apply_plan(plan, roots, backup_dir):
             if (target.path != _inside(root.path, row["target_rel"])
                     or target.sidecar_target != _inside(root.path, row["target_sidecar_rel"])):
                 raise ValueError("destination differs from plan: %s" % path)
-            app._check_date_target(item, target)
+            app._check_date_target(item, target, data)
             prepared.append((row, item, data, raw))
         destinations = [os.path.normcase(_inside(roots[row["root"]].path, row[field]))
                         for row, _, _, _ in prepared for field in ("target_rel", "target_sidecar_rel")]
@@ -257,7 +257,7 @@ def apply_plan(plan, roots, backup_dir):
                             or os.stat(item.path).st_mtime_ns != row["mtime_ns"]):
                         raise
                     target, _, _ = app._date_target(item, app._capture_date(row["date"]))
-                    app._check_date_target(item, target)
+                    app._check_date_target(item, target, data)
                     print("Permission error changing %s; rollback verified, retry %d/2: %s"
                           % (item.path, attempt + 1, error), file=sys.stderr, flush=True)
                     time.sleep(1)

@@ -190,7 +190,7 @@ function typing(e) {
 }
 
 function onKey(e) {
-  if (modalOpen() || typing(e) || e.altKey) return;
+  if (document.body.classList.contains('starting-library') || modalOpen() || typing(e) || e.altKey) return;
   const key = e.key, ctrl = e.ctrlKey || e.metaKey, grid = state.mode === 'grid';
   if (ctrl && !e.shiftKey && key.toLowerCase() === 'z') { undoDelete(); return handled(e); }
   if (state.mode === 'collections') {

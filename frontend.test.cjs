@@ -279,6 +279,11 @@ test('first-run setup validates without changes, supports cancellation, and conf
   const saving = deferred();
   h.route('POST', '/api/setup', () => saving.promise);
   const confirm = button(h.get('loading-text'), 'Use this library');
+  for (const key of ['Enter', ' ']) {
+    let prevented = false;
+    await h.key(key, {target: confirm, preventDefault: () => { prevented = true; }});
+    assert.equal(prevented, false, `Viewer shortcuts intercepted ${JSON.stringify(key)} on setup`);
+  }
   const submit = confirm.fire('click');
   await confirm.fire('click');
   assert.equal(h.calls.filter(c => c.url === '/api/setup').length, 1);
@@ -624,8 +629,8 @@ test('Import offers explicit recovery and late completion cannot override later 
   assert.ok(!h.modal().textContent.includes('Cancel import'));
   const summaries = deferred();
   h.route('GET', '/api/collections', () => summaries.promise);
-  h.route('POST', '/api/import/' + 'a'.repeat(32) + '/resume', () =>
-    importJob('completed', {committed: 1, counts: {imported: 1}}));
+  const completed = importJob('completed', {committed: 1, counts: {imported: 1}});
+  h.route('POST', '/api/import/' + 'a'.repeat(32) + '/resume', () => completed);
   const resuming = button(h.modal(), 'Resume import').fire('click');
   await nextTurn();
   h.navigation.setCurrent(1);
@@ -637,6 +642,41 @@ test('Import offers explicit recovery and late completion cannot override later 
   assert.ok(!h.calls.some(c => c.url === '/api/index'));
   await button(h.modal(), 'Close').fire('click');
   await closed;
+  h.navigation.setMode('grid');
+  h.route('GET', '/api/import', () => ({job: completed, token: 'import-token'}));
+  h.route('GET', '/api/index', () => listing(null, [row('A'), row('B'), row('C')]));
+  const reopened = imports.openImport();
+  await nextTurn();
+  assert.deepEqual(Array.from(h.state.items, item => item.key), ['A', 'B', 'C']);
+  assert.equal(h.state.items[h.state.cur].key, 'B');
+  assert.equal(h.state.mode, 'grid');
+  await button(h.modal(), 'Close').fire('click');
+  await reopened;
+});
+
+test('cancelling an uncommitted import and refreshing collections keep a metadata draft', async () => {
+  const h = await browser({boot: true});
+  h.seed([row('A')]);
+  h.route('GET', '/api/item/A', () => detail('A', 'Original title'));
+  h.emit('list');
+  await h.runTimers(120);
+  const panel = h.get('panel');
+  await button(panel, 'Edit metadata').fire('click');
+  const title = () => panel.querySelectorAll('input').find(input => /title/i.test(input.value));
+  title().value = 'Unsaved title';
+  h.route('GET', '/api/import', () => ({job: importJob('preflight'), token: 'import-token'}));
+  h.route('POST', '/api/import/' + 'a'.repeat(32) + '/cancel', () => importJob('cancelled'));
+  const closed = (await h.load('imports.js')).openImport();
+  await nextTurn();
+  const before = h.calls.length;
+  await button(h.modal(), 'Cancel import').fire('click');
+  await button(h.modal(), 'Close').fire('click');
+  await closed;
+  assert.equal(h.calls.slice(before).some(call => ['/api/index', '/api/collections'].includes(call.url)), false);
+  await h.navigation.refreshCollections();
+  await h.runTimers(120);
+  assert.equal(title().value, 'Unsaved title');
+  assert.equal(button(panel, 'Save').disabled, false);
 });
 
 test('date editor uses the original wall clock and follows the renamed item after saving', async () => {

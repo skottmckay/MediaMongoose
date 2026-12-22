@@ -906,6 +906,24 @@ class DateChangeTests(unittest.TestCase):
         self.assertNotIn("previous_names", detail["meta"])
         self.assertEqual(detail["meta"]["date_history"][0]["file"], os.path.normpath(self.rel))
 
+    def test_date_move_does_not_separate_an_item_from_its_track_archive(self):
+        archive = Path(self.sidecar).with_name("tracks.json")
+        archive.write_text('{"tracks": [], "packets": []}', encoding="utf-8")
+        data = {**self.before, "extra_tracks_archive": {"file": archive.name}}
+        library.write_json(self.sidecar, data)
+        status, result = self.change("2021-01-01T03:04:05")
+        self.assertEqual(status, 400, result)
+        self.assertIn("track archive", result["error"])
+        self.assertTrue(Path(self.v.path(self.rel)).is_file())
+        self.assertEqual(library.read_sidecar(self.sidecar), data)
+        self.assertEqual(archive.read_text(encoding="utf-8"), '{"tracks": [], "packets": []}')
+        self.assertFalse(Path(self.v.path("2021/01")).exists())
+
+        status, changed = self.change("2020-12-11T03:04:05")
+        self.assertEqual(status, 200, changed)
+        _, detail = self.v.json("GET", "/api/item/" + changed["key"])
+        self.assertEqual(detail["meta"]["extra_tracks_archive"], data["extra_tracks_archive"])
+
     def test_folder_and_filename_conventions_are_inferred_independently(self):
         cases = [
             ("holiday/IMG_9116.jpg", "holiday/IMG_9116.jpg"),
@@ -1089,12 +1107,13 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(self.v.json("PUT", "/api/item/%s/meta" % self.k1, {"remove": ["tags"]})[0], 200)
         self.assertNotIn("tags", self.sidecar("p1"))
 
-    def test_identity_and_date_fields_cannot_be_changed(self):
-        for field in ("id", "date_taken"):
-            with self.subTest(field=field):
-                status, error = self.v.json("PUT", "/api/item/%s/meta" % self.k1, {"set": {field: "x"}})
-                self.assertEqual(status, 400)
-                self.assertIn("read-only", error["error"])
+    def test_identity_capture_and_provenance_fields_cannot_be_edited_or_removed(self):
+        for field in ("id", "date_taken", "original_date_taken", "source_paths", "extra_tracks_archive"):
+            for change in ({"set": {field: "x"}}, {"remove": [field]}):
+                with self.subTest(field=field, change=change):
+                    status, error = self.v.json("PUT", "/api/item/%s/meta" % self.k1, change)
+                    self.assertEqual(status, 400)
+                    self.assertIn("read-only", error["error"])
         self.assertIsNone(self.sidecar("p1"))
 
     def test_fields_offers_common_names_and_what_the_library_already_uses(self):
@@ -3475,8 +3494,7 @@ class ConfigFileTests(unittest.TestCase):
                     config.load(self.path)
 
     def test_conversion_cache_budget_defaults_and_loads_without_rewriting_config(self):
-        settings = config.directory_settings(self.directory, os.path.dirname(self.path))
-        del settings["conversion_cache_max_mb"]
+        settings = {"root": self.directory}
         library.write_json(self.path, settings)
         original = Path(self.path).read_bytes()
         self.assertEqual(config.load(self.path).conversion_cache_max_mb, 1024)
@@ -3485,7 +3503,7 @@ class ConfigFileTests(unittest.TestCase):
         self.assertEqual(config.load(self.path).conversion_cache_max_mb, 256)
 
     def test_invalid_conversion_cache_budget_is_rejected(self):
-        settings = config.directory_settings(self.directory, os.path.dirname(self.path))
+        settings = {"root": self.directory}
         for value in (None, True, False, 0, -1, 1.5, "1024", []):
             with self.subTest(value=value):
                 library.write_json(self.path, {**settings, "conversion_cache_max_mb": value})

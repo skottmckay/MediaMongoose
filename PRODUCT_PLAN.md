@@ -434,9 +434,9 @@ node --experimental-vm-modules --test frontend.test.cjs
 ```
 
 All automated work uses generated/copied fixtures in non-synced scratch storage and isolated
-configuration. Never test against the real collection or Recycle Bin. Real macOS provider/Trash,
-Windows shell and browser/codec support need separate approved native smoke tests; mocks alone
-do not establish parity.
+configuration. Never test against a real collection. The real Windows Recycle Bin test is opt-in
+and requires approval for local runs. Real macOS provider/Trash, Windows shell and browser/codec
+support need separate approved native smoke tests; mocks alone do not establish parity.
 
 ## 9. Decisions and remaining detail
 

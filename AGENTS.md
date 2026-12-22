@@ -46,7 +46,8 @@ node --experimental-vm-modules --test frontend.test.cjs
 
 Windows shell thumbnails and native Trash restoration are platform adapters, not portable filesystem
 operations. Do not claim macOS cloud-provider or Trash/trim-recovery parity from mocked tests alone. Ask before a
-real Trash test or creating provider-backed fixtures.
+real Trash test or creating provider-backed fixtures. The standard command above skips the real
+Recycle Bin test. Never set `MEDIAMONGOOSE_TEST_REAL_TRASH=1` for routine local validation.
 
 Preserve existing media IDs and provenance when reading libraries. Keep the independent Apple Photos
 export workflow in `iPhotoExport` usable. Default app/config/cache locations use `MediaMongoose`;

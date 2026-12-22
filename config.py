@@ -133,12 +133,6 @@ def from_dict(data, app_dir=APP_DIR):
                   temp_dir=os.path.normpath(temp_dir), root=root, conversion_cache_max_mb=cache_max)
 
 
-def directory_settings(directory, app_dir=APP_DIR, *, create=False):
-    """Validated settings for an empty directory or a conforming managed library."""
-    plan = inspect_directory(directory, app_dir, create=create)
-    return _library_settings(plan["root"])
-
-
 def _library_settings(root):
     return {"root": root, "port": DEFAULT_PORT, "temp_dir": tempfile.gettempdir(),
             "conversion_cache_max_mb": DEFAULT_CONVERSION_CACHE_MAX_MB}

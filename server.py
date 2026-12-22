@@ -42,9 +42,9 @@ class Handler(BaseHTTPRequestHandler):
     app = None
     routes = []
 
-    def log_message(self, fmt, *args):
-        if args and str(args[1]).startswith(("4", "5")):
-            sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+    def log_request(self, code="-", size="-"):
+        if str(code).startswith(("4", "5")):
+            super().log_request(code, size)
 
     # -- plumbing
 

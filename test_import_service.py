@@ -173,6 +173,77 @@ class ImportServiceTests(unittest.TestCase):
         self.assertEqual(completed["preflight"]["cloud_only"], 1)
         self.assertEqual(completed["counts"]["skipped"], 1)
 
+    def test_metadata_that_becomes_online_only_after_preflight_is_not_read(self):
+        source = self.photo()
+        sidecar = source.with_suffix(".json")
+        write_json(str(sidecar), {"title": "Source metadata"})
+        preflight = self.preflight()
+        self.assertEqual(preflight["preflight"]["cloud_only"], 0)
+        read_bytes = Path.read_bytes
+        is_local = library.is_local
+
+        def guarded_read(path):
+            self.assertNotEqual(path, sidecar, "online-only metadata was opened")
+            return read_bytes(path)
+
+        with mock.patch.object(library, "is_local", side_effect=lambda p: Path(p) != sidecar and is_local(p)), \
+                mock.patch.object(Path, "read_bytes", guarded_read):
+            self.manager.proceed(preflight["id"])
+            completed = wait(self.manager, "completed")
+        self.assertEqual(completed["counts"]["needs_review"], 1)
+        self.assertIn("downloading was not approved", completed["issues"][-1]["error"])
+        self.assertEqual(self.managed(), [])
+
+    def test_legacy_target_merges_descriptive_metadata_without_replacing_protected_date(self):
+        source = self.photo()
+        self.finish()
+        media, = self.managed()
+        sidecar = media.with_suffix(".json")
+        data = library.read_sidecar(str(sidecar))
+        data.pop("metadata_version")
+        older = media.parents[2] / "2016" / "12" / ("20161229-092836." + media.name.split(".", 1)[1])
+        older.parent.mkdir(parents=True)
+        media.rename(older)
+        sidecar.unlink()
+        old_date = "2016-12-29T09:28:36+09:00"
+        data.update(file=older.name, date_taken=old_date, previous_names=["earlier.jpg"])
+        retained = older.with_suffix(".json")
+        write_json(str(retained), data)
+        original = retained.read_bytes()
+        write_json(str(source.with_suffix(".json")), {"title": "A better title"})
+
+        planned = self.plan()
+        self.assertEqual(planned["date_changes"], 0)
+        self.assertEqual(retained.read_bytes(), original)
+        self.manager.proceed(planned["id"], prefer="incoming", update_dates=True)
+        completed = wait(self.manager, "completed")
+        self.assertEqual(completed["counts"]["merged"], 1)
+        self.assertIn("retained it for review", completed["issues"][-1]["error"])
+        self.assertEqual(self.managed(), [older])
+        merged = library.read_sidecar(str(retained))
+        self.assertEqual((merged["date_taken"], merged["title"], merged["id"]),
+                         (old_date, "A better title", data["id"]))
+        self.assertIn({"source": "legacy", "metadata": {"previous_names": ["earlier.jpg"]}}, merged["import_info"])
+
+    def test_bad_destination_metadata_does_not_block_an_unrelated_import(self):
+        source = self.photo()
+        self.finish()
+        media, = self.managed()
+        sidecar = media.with_suffix(".json")
+        # A newer schema is not safe to merge; the existing pair must be left alone.
+        original = {**library.read_sidecar(str(sidecar)), "metadata_version": 2}
+        write_json(str(sidecar), original)
+        source.unlink()
+        new_source = self.photo("different.jpg", colour=(2, 3, 4))
+        with new_source.open("ab") as output:
+            output.write(b"ensure this fixture has a different file size")
+
+        completed = self.finish()
+        self.assertEqual(completed["counts"]["imported"], 1)
+        self.assertTrue(any("unsupported metadata version" in issue["error"] for issue in completed["issues"]))
+        self.assertEqual(len(self.managed()), 2)
+        self.assertEqual(library.read_sidecar(str(sidecar)), original)
+
     def test_overlap_destination_ownership_and_preview_guard(self):
         for path in (self.cfg.root, self.cfg.roots[0].path, str(self.base), self.cfg.app_dir):
             with self.subTest(path=path), self.assertRaises(ValueError):
@@ -229,6 +300,32 @@ class ImportServiceTests(unittest.TestCase):
         self.manager.proceed(planned["id"], prefer="incoming")
         self.assertEqual(wait(self.manager, "completed")["counts"]["needs_review"], 1)
         self.assertEqual(data_path.read_bytes(), external)
+
+    def test_destination_edit_while_inventory_decodes_metadata_is_not_overwritten(self):
+        source = self.photo()
+        write_json(str(source.with_suffix(".json")), {"title": "Inventory snapshot"})
+        self.finish()
+        media, = self.managed()
+        sidecar = media.with_suffix(".json")
+        write_json(str(source.with_suffix(".json")), {"title": "Incoming"})
+        loads = json.loads
+        external = None
+
+        def edit_after_decode(*args, **kwargs):
+            nonlocal external
+            data = loads(*args, **kwargs)
+            if external is None and isinstance(data, dict) and data.get("title") == "Inventory snapshot":
+                external = json.dumps({**data, "title": "Newer destination edit"}).encode("utf-8")
+                sidecar.write_bytes(external)
+            return data
+
+        with mock.patch.object(import_service.json, "loads", side_effect=edit_after_decode):
+            planned = self.plan()
+        self.assertIsNotNone(external)
+        self.manager.proceed(planned["id"], prefer="existing")
+        completed = wait(self.manager, "completed")
+        self.assertEqual(completed["counts"]["needs_review"], 1)
+        self.assertEqual(sidecar.read_bytes(), external)
 
     def test_failed_pair_publication_rolls_back_owned_media_and_keeps_source(self):
         source = self.photo()
@@ -330,6 +427,35 @@ class ImportServiceTests(unittest.TestCase):
         self.assertEqual(data["import_info"][0]["import_date"],
                          self.manager.job["event_time"].replace("+00:00", "Z"))
         self.assertEqual(media.read_bytes(), source.read_bytes())
+        self.assertEqual(list(media.parent.glob(".import-*.tmp")), [])
+
+    def test_recovery_preserves_in_place_edits_to_outputs_published_before_commit(self):
+        self.photo()
+        self.preflight()
+        save = self.manager._save_operation
+
+        def interrupted_commit(operation):
+            if operation["state"] == "committed":
+                raise SystemExit("simulated crash before commit was recorded")
+            save(operation)
+
+        with mock.patch.object(self.manager, "_save_operation", side_effect=interrupted_commit):
+            self.manager.proceed(self.manager.status()["id"])
+            interrupted = wait(self.manager, "recovery_required")
+        media, = self.managed()
+        sidecar = media.with_suffix(".json")
+        original_identity = sidecar.stat().st_ino
+        data = library.read_sidecar(str(sidecar))
+        external = json.dumps({**data, "title": "External edit before recovery"}).encode("utf-8")
+        sidecar.write_bytes(external)
+        self.assertEqual(sidecar.stat().st_ino, original_identity)
+
+        self.manager.resume(interrupted["id"])
+        result = wait(self.manager, "recovery_required")
+        self.assertTrue(any("published output was externally changed" in issue["error"] for issue in result["issues"]))
+        self.assertEqual(sidecar.read_bytes(), external)
+        self.assertEqual(self.managed(), [media])
+        self.assertTrue(self.manager._path("pending.json").exists())
 
     def test_interrupted_duplicate_relocation_recovery_keeps_canonical_id_history_and_collection_json(self):
         source = self.photo()

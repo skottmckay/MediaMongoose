@@ -1,5 +1,6 @@
 """Managed copy/import jobs with durable per-item commits and explicit restart recovery."""
 import base64
+from contextlib import contextmanager
 import copy
 import datetime as dt
 import hashlib
@@ -19,6 +20,7 @@ import capture_dates
 import config
 import import_metadata as metadata
 import library
+import macos
 import media_metadata
 import places
 from repo_modules import photo_id, video_convert
@@ -449,6 +451,7 @@ class ImportJobs:
             raise NeedsReview("Cloud-only source skipped: downloading was not approved.")
         data = {}
         if row["sidecar"]:
+            self._check_source_sidecar(row["sidecar"])
             raw = Path(row["sidecar"]).read_bytes()
             row["metadata_digest"] = _hash(raw)
             data = json.loads(raw.decode("utf-8-sig"))
@@ -542,26 +545,40 @@ class ImportJobs:
                     continue
                 path = os.path.join(folder, name)
                 sidecar = os.path.splitext(path)[0] + ".json"
-                data = None
+                data = raw = None
+                identity = Path(path).stem.rsplit(".", 1)[-1]
+                converted = None
+                problem = "Destination metadata is missing or online-only."
                 if os.path.isfile(sidecar) and library.is_local(sidecar):
-                    data = _read(sidecar)
-                    metadata._validate(data)
-                    if data.get("file") != name:
-                        raise NeedsReview("Existing metadata names a different media file: %s" % path)
+                    try:
+                        raw = Path(sidecar).read_bytes()
+                        saved = json.loads(raw.decode("utf-8-sig"))
+                        if isinstance(saved, dict):
+                            if metadata.MEDIA_ID.fullmatch(str(saved.get("id"))):
+                                identity = str(saved["id"])
+                            conversion = saved.get("converted_from")
+                            if isinstance(conversion, dict) and conversion.get("sha256"):
+                                converted = metadata.full_digest(conversion["sha256"])
+                        normalized = metadata.source_metadata(saved)
+                        metadata.media_id(normalized.get("id"))
+                        if (normalized.get("file") != name or normalized.get("type") != library.kind_of(name)
+                                or capture_dates.parse_date(normalized.get("date_taken")) is None):
+                            raise ValueError("Metadata does not match the existing media or lacks a capture date.")
+                        data, problem = normalized, None
+                    except (OSError, ValueError) as error:
+                        problem = "Destination metadata needs review: %s" % error
+                        self._issue(sidecar, "warning", problem)
                 catalog.append({"path": path, "metadata_path": sidecar, "data": data,
-                                "signature": _signature(path),
-                                "metadata_digest": _hash(Path(sidecar).read_bytes()) if data is not None else None})
+                                "signature": _signature(path), "problem": problem, "identity": identity,
+                                "converted": converted, "metadata_digest": _hash(raw) if data is not None else None})
         return catalog
 
     @staticmethod
     def _catalog_add(catalog, target):
         catalog["sizes"].setdefault(target["signature"][0], []).append(target)
-        if target["data"] is not None:
-            data = target["data"]
-            catalog["ids"].setdefault(str(data.get("id")), []).append(target)
-            conversion = data.get("converted_from")
-            if isinstance(conversion, dict) and conversion.get("sha256"):
-                catalog["originals"].setdefault(metadata.full_digest(conversion["sha256"]), []).append(target)
+        catalog["ids"].setdefault(target["identity"], []).append(target)
+        if target.get("converted"):
+            catalog["originals"].setdefault(target["converted"], []).append(target)
 
     def _find_target(self, row, catalog):
         matches, unverified = [], []
@@ -581,12 +598,12 @@ class ImportJobs:
             if data is not None and data.get("type") != row["data"]["type"] and not (same_id or lineage):
                 continue
             if data is None or not target.get("planned") and not library.is_local(target["path"]):
-                unverified.append(target["path"])
+                unverified.append((target["path"], target.get("problem") or "Destination media is online-only."))
                 continue
             try:
                 old_digest = target.get("digest") or self._digest(target["path"])
-            except NeedsReview:
-                unverified.append(target["path"])
+            except NeedsReview as error:
+                unverified.append((target["path"], str(error)))
                 continue
             target["digest"] = old_digest
             proof = next((p for p in self.proofs if p["original_sha256"] == row["original_digest"]
@@ -604,8 +621,18 @@ class ImportJobs:
         if matches:
             return matches[0]
         if unverified:
-            raise NeedsReview("Possible duplicate cannot be verified without downloading existing library media: "
-                              + unverified[0])
+            raise NeedsReview("Possible duplicate cannot be verified: %s %s" % (unverified[0][1], unverified[0][0]))
+        return None
+
+    def _date_change_problem(self, target, incoming):
+        existing = target["data"]
+        if (existing.get("metadata_version") != metadata.METADATA_VERSION or incoming.get("date_source") != "manual") \
+                and capture_dates.legacy_date_conflict(existing["date_taken"], incoming["date_taken"]):
+            return "Existing capture date differs by more than 48 hours; retained it for review."
+        path, _ = metadata.managed_paths(self.cfg.root, incoming["date_taken"], existing["id"],
+                                         os.path.splitext(target["path"])[1])
+        if metadata.archive_relocation_blocked(existing, target["path"], path):
+            return "Existing media references a track archive; retained its capture date to keep the pair together."
         return None
 
     def _plan(self):
@@ -623,10 +650,13 @@ class ImportJobs:
                 self._prepare(row, number)
                 target = self._find_target(row, catalog)
                 if target is None:
+                    conversion = row["data"].get("converted_from")
+                    original = (metadata.full_digest(conversion["sha256"])
+                                if isinstance(conversion, dict) and conversion.get("sha256") else None)
                     target = {"path": row["path"], "metadata_path": row["metadata_path"], "data": row["data"],
                               "signature": _signature(row["payload"]), "digest": row["digest"],
                               "metadata_digest": None, "planned": True, "key": "new-%d" % number,
-                              "source": row["source"]}
+                              "source": row["source"], "identity": row["data"]["id"], "converted": original}
                     self._catalog_add(catalog, target)
                     row["duplicate"] = False
                 else:
@@ -634,7 +664,8 @@ class ImportJobs:
                     row["duplicate"] = True
                     self.job["duplicate_count"] += 1
                     if target["data"].get("date_source") != "manual" \
-                            and target["data"]["date_taken"] != row["data"]["date_taken"]:
+                            and target["data"]["date_taken"] != row["data"]["date_taken"] \
+                            and not self._date_change_problem(target, row["data"]):
                         self.job["date_changes"] += 1
                     if self.job["first_duplicate"] is None:
                         self.job["first_duplicate"] = {
@@ -662,6 +693,12 @@ class ImportJobs:
             self._save()
             self._execute()
 
+    def _check_source_sidecar(self, path):
+        if _linked(path) or not Path(path).resolve().is_relative_to(Path(self.job["source"]).resolve()):
+            raise NeedsReview("Source metadata path changed or now leaves the selected directory.")
+        if not library.is_local(path) and not self.job.get("allow_download"):
+            raise NeedsReview("Source metadata became online-only; downloading was not approved.")
+
     def _check_source(self, row):
         path = row["source"]
         if _linked(path) or not Path(path).resolve().is_relative_to(Path(self.job["source"]).resolve()):
@@ -671,8 +708,7 @@ class ImportJobs:
         if _signature(path) != row["signature"] or photo_id.file_digest(path) != row["original_digest"]:
             raise NeedsReview("Source media changed since planning.")
         if row["sidecar"]:
-            if _linked(row["sidecar"]) or not library.is_local(row["sidecar"]) and not self.job.get("allow_download"):
-                raise NeedsReview("Source metadata became linked or online-only.")
+            self._check_source_sidecar(row["sidecar"])
             if _hash(Path(row["sidecar"]).read_bytes()) != row["metadata_digest"]:
                 raise NeedsReview("Source metadata changed since planning.")
 
@@ -726,8 +762,13 @@ class ImportJobs:
                 self._check_source(row)
                 if row["duplicate"]:
                     self._check_target(target)
-                    data = metadata.merge_metadata(target["data"], row["data"],
-                                                    metadata.MergePolicy(**self.job["policy"]),
+                    policy = metadata.MergePolicy(**self.job["policy"])
+                    if policy.update_dates and target["data"].get("date_source") != "manual":
+                        problem = self._date_change_problem(target, row["data"])
+                        if problem:
+                            self._issue(row["source"], "warning", problem)
+                            policy = metadata.MergePolicy(policy.prefer)
+                    data = metadata.merge_metadata(target["data"], row["data"], policy,
                                                     decision=row["decision"], imported_at=self.job["event_time"])["metadata"]
                     path, sidecar = metadata.managed_paths(self.cfg.root, data["date_taken"], data["id"],
                                                            os.path.splitext(target["path"])[1])
@@ -762,38 +803,65 @@ class ImportJobs:
         self.app.index.scan()
         self.app.store.refresh()
 
+    @contextmanager
+    def _stage_output(self, operation, destination):
+        temporary = Path(destination).with_name(".import-%s.tmp" % uuid.uuid4().hex)
+        staged = {"path": str(temporary), "identity": None}
+        operation["staged"][destination] = staged
+        self._save_operation(operation)
+        with temporary.open("xb") as output:
+            info = os.fstat(output.fileno())
+            staged["identity"] = [info.st_dev, info.st_ino]
+            self._save_operation(operation)
+            yield temporary, output
+            output.flush()
+            os.fsync(output.fileno())
+
+    def _publish_staged(self, operation, temporary, destination):
+        # Record the fully written file's identity before it can appear at the final path.
+        operation["created"][destination] = operation["staged"][destination]["identity"]
+        self._save_operation(operation)
+        try:
+            if sys.platform == "win32":
+                os.rename(temporary, destination)
+            elif sys.platform == "darwin":
+                macos.rename_exclusive(temporary, destination)
+            else:
+                os.link(temporary, destination)
+                temporary.unlink()
+        except FileExistsError:
+            del operation["created"][destination]
+            self._save_operation(operation)
+            raise
+
     def _commit(self, number, row, target, data, path, sidecar, outcome):
         old_path = target["path"] if row["duplicate"] else None
         old_sidecar = target["metadata_path"] if row["duplicate"] else None
         before = Path(old_sidecar).read_bytes() if old_sidecar else None
+        if before is not None and _hash(before) != target["metadata_digest"]:
+            raise NeedsReview("Destination metadata changed just before commit.")
         self._check_collision(path, sidecar, old_path, old_sidecar)
         operation = {"row": number, "target": row["target"], "old_path": old_path, "old_sidecar": old_sidecar,
                      "path": path, "sidecar": sidecar, "digest": target["digest"] if old_path else row["digest"],
                      "before": base64.b64encode(before).decode() if before is not None else None,
-                     "after": data, "created": {}, "outcome": outcome, "state": "intent"}
+                     "after": data, "staged": {}, "created": {}, "outcome": outcome, "state": "intent"}
         self._save_operation(operation)
         try:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             if path != old_path:
-                with open(path, "xb") as output:
-                    operation["created"][path] = _signature(path)[2:]
-                    self._save_operation(operation)
+                with self._stage_output(operation, path) as (temporary, output):
                     with open(old_path or row["payload"], "rb") as source:
                         shutil.copyfileobj(source, output, length=1 << 20)
-                    output.flush()
-                    os.fsync(output.fileno())
-                if photo_id.file_digest(path) != operation["digest"]:
+                if photo_id.file_digest(temporary) != operation["digest"]:
                     raise OSError("Copied media failed full digest verification.")
-                shutil.copystat(old_path or row["source"], path)
+                shutil.copystat(old_path or row["source"], temporary)
+                self._publish_staged(operation, temporary, path)
             self._check_source(row)
             encoded = _encoded(data)
             if sidecar != old_sidecar:
-                with open(sidecar, "xb") as output:
-                    operation["created"][sidecar] = _signature(sidecar)[2:]
-                    self._save_operation(operation)
+                with self._stage_output(operation, sidecar) as (temporary, output):
                     output.write(encoded)
-                    output.flush()
-                    os.fsync(output.fileno())
+                self._publish_staged(operation, temporary, sidecar)
             else:
                 if Path(sidecar).read_bytes() != before:
                     raise NeedsReview("Destination metadata changed just before commit.")
@@ -858,32 +926,43 @@ class ImportJobs:
                 self._destination(operation[name])
         old = Path(operation["old_path"]) if operation["old_path"] else None
         old_sidecar = Path(operation["old_sidecar"]) if operation["old_sidecar"] else None
-        if old is not None and not old.exists():
-            if not path.exists() or photo_id.file_digest(path) != operation["digest"]:
-                raise RecoveryRequired("Neither verified original nor published media is available for rollback.")
-            with old.open("xb") as output, path.open("rb") as source:
-                shutil.copyfileobj(source, output)
-            shutil.copystat(path, old)
-        if old is not None and photo_id.file_digest(old) != operation["digest"]:
-            raise RecoveryRequired("Original media was externally changed; rollback will preserve both versions.")
-        before = base64.b64decode(operation["before"]) if operation["before"] is not None else None
-        if old_sidecar is not None:
-            current = old_sidecar.read_bytes() if old_sidecar.exists() else None
-            if current not in (None, before, _encoded(operation["after"])):
-                raise RecoveryRequired("Metadata was externally edited; rollback will not overwrite it.")
-            if current != before:
-                _write(old_sidecar, before)
-        for candidate, expected in ((sidecar, _hash(_encoded(operation["after"]))), (path, operation["digest"])):
-            if str(candidate) in (operation["old_path"], operation["old_sidecar"]) or not candidate.exists():
+        after = _encoded(operation["after"])
+        remove = []
+        for candidate, expected in ((sidecar, _hash(after)), (path, operation["digest"])):
+            if candidate in (old, old_sidecar) or not os.path.lexists(candidate):
                 continue
             owned = operation["created"].get(str(candidate))
             if owned is None and allow_unowned:
                 continue
-            if owned != _signature(candidate)[2:]:
+            if owned is None or _linked(candidate) or owned != _signature(candidate)[2:]:
                 raise RecoveryRequired("A destination collision is not owned by this transaction: %s" % candidate)
-            # Complete outputs may have been externally changed after publication; preserve those edits.
-            if operation["state"] == "committed" and photo_id.file_digest(candidate) != expected:
-                raise RecoveryRequired("A committed output was externally edited: %s" % candidate)
+            if photo_id.file_digest(candidate) != expected:
+                raise RecoveryRequired("A published output was externally changed: %s" % candidate)
+            remove.append(candidate)
+        for staged in operation.get("staged", {}).values():
+            candidate = self._destination(staged["path"])
+            if os.path.lexists(candidate):
+                if staged["identity"] is None or _linked(candidate) or staged["identity"] != _signature(candidate)[2:]:
+                    raise RecoveryRequired("A staging file is not owned by this transaction: %s" % candidate)
+                remove.append(candidate)
+        missing_old = old is not None and not old.exists()
+        if missing_old:
+            if not path.exists() or photo_id.file_digest(path) != operation["digest"]:
+                raise RecoveryRequired("Neither verified original nor published media is available for rollback.")
+        elif old is not None and photo_id.file_digest(old) != operation["digest"]:
+            raise RecoveryRequired("Original media was externally changed; rollback will preserve both versions.")
+        before = base64.b64decode(operation["before"]) if operation["before"] is not None else None
+        if old_sidecar is not None:
+            current = old_sidecar.read_bytes() if old_sidecar.exists() else None
+            if current not in (None, before, after):
+                raise RecoveryRequired("Metadata was externally edited; rollback will not overwrite it.")
+        if missing_old:
+            with old.open("xb") as output, path.open("rb") as source:
+                shutil.copyfileobj(source, output)
+            shutil.copystat(path, old)
+        if old_sidecar is not None and current != before:
+            _write(old_sidecar, before)
+        for candidate in remove:
             candidate.unlink()
         operation["state"] = "rolled_back"
         self._save_operation(operation)

@@ -18,7 +18,7 @@ export function initPanel() {
   panel = document.getElementById('panel');
   on('cur', () => schedule());
   on('list', () => schedule());
-  on('collections', () => schedule(true));
+  on('collections', () => schedule(!editing));
   on('rotated', () => schedule(true));
   on('opened', () => { invalidateAll(); schedule(true); });
   on('panel', applyOpen);

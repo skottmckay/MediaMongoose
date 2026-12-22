@@ -147,7 +147,6 @@ class ViewerProcess:
         self.lock = threading.RLock()
         self.httpd = self.worker = self.serving = None
         self.state, self.error, self.url, self.folder = "stopped", "", "", ""
-        self._stop_requested = threading.Event()
 
     def snapshot(self):
         with self.lock:
@@ -163,7 +162,6 @@ class ViewerProcess:
                 raise RuntimeError("The previous server did not close; retry Stop before starting again.")
             if self.mode == "preview" and not folder:
                 raise ValueError("Choose a folder to preview.")
-            self._stop_requested.clear()
             self.state, self.error, self.url = "starting", "", ""
             self.folder = os.path.abspath(folder) if folder else ""
             self.worker = threading.Thread(target=self._start, args=(port,), name=self.mode + "-startup", daemon=True)
@@ -171,7 +169,7 @@ class ViewerProcess:
             return True
 
     def _start(self, port):
-        httpd = None
+        httpd = serving = None
         try:
             if self.mode == "preview":
                 cfg = config.for_folder(self.folder, app_dir=self.preview_app_dir)
@@ -183,9 +181,10 @@ class ViewerProcess:
                     httpd = server.make_setup_server(self.config_path, port=port, error=error)
                 else:
                     httpd = server.make_server(cfg, port=port)
+            httpd.daemon_threads = False  # drain request handlers before server_close closes the app
             httpd.RequestHandlerClass.timeout = 1  # bound class: only launcher-owned idle connections
-            self.serving = threading.Thread(target=httpd.serve_forever, name=self.mode + "-http", daemon=True)
-            self.serving.start()
+            serving = threading.Thread(target=httpd.serve_forever, name=self.mode + "-http", daemon=True)
+            serving.start()
             connection = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
             try:
                 connection.request("GET", "/api/status", headers={"Connection": "close"})
@@ -194,15 +193,10 @@ class ViewerProcess:
                     raise RuntimeError("The viewer did not respond to its startup check.")
             finally:
                 connection.close()
-            with self.lock:
-                self.httpd = httpd
-                self.url = "http://127.0.0.1:%d/" % httpd.server_address[1]
-                self.state = "running"
-            if self._stop_requested.is_set():
-                self._stop()
         except Exception as error:
-            if httpd is not None and self.httpd is None:
-                if self.serving is not None and self.serving.is_alive():
+            if httpd is not None:
+                if serving is not None and serving.is_alive():
+                    httpd.stopping = True
                     httpd.shutdown()
                 httpd.server_close()
             message = str(error) or type(error).__name__
@@ -214,11 +208,19 @@ class ViewerProcess:
             LOG.exception("%s server startup failed", self.mode)
             with self.lock:
                 self.state, self.error = "error", message
+            return
+        with self.lock:
+            self.httpd, self.serving = httpd, serving
+            if self.state == "starting":
+                self.url = "http://127.0.0.1:%d/" % httpd.server_address[1]
+                self.state = "running"
+                return
+        self._stop()
 
     def stop(self):
         with self.lock:
             if self.state == "starting":
-                self._stop_requested.set()
+                self.state = "stopping"  # the startup worker still owns cleanup
                 return True
             if self.state == "stopping":
                 return False
@@ -232,8 +234,7 @@ class ViewerProcess:
 
     def _stop(self):
         with self.lock:
-            httpd = self.httpd
-            self.state = "stopping"
+            httpd, serving = self.httpd, self.serving
         try:
             if httpd is not None:
                 # An import may be blocked on a browser request; first reject new HTTP requests,
@@ -241,7 +242,8 @@ class ViewerProcess:
                 httpd.stopping = True
                 httpd.shutdown()
                 httpd.server_close()
-                self.serving.join()
+                if serving is not None:
+                    serving.join()
             with self.lock:
                 self.httpd, self.serving = None, None
                 self.state, self.error, self.url = "stopped", "", ""

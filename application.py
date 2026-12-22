@@ -29,7 +29,8 @@ import trim
 from repo_modules import photo_id, video_convert
 
 PREDEFINED_FIELDS = import_metadata.DESCRIPTIVE_FIELDS
-USER_LOCKED = (*library.READONLY_FIELDS, "rotation", "date_history", "date_timezone_source")
+USER_LOCKED = tuple(dict.fromkeys((*library.READONLY_FIELDS, *import_metadata.DATE_FIELDS, "date_history",
+                                  *sorted(import_metadata.TECHNICAL_FIELDS | import_metadata.LEGACY_SOURCE_FIELDS))))
 UNDO_LIMIT = 50
 
 
@@ -326,7 +327,9 @@ class App:
         return result
 
     @staticmethod
-    def _check_date_target(old, new):
+    def _check_date_target(old, new, data=None):
+        if data is not None and import_metadata.archive_relocation_blocked(data, old.path, new.path):
+            raise ValueError("Cannot move media with a separate track archive to another month while changing its date.")
         for source, target in ((old.path, new.path), (old.sidecar_target, new.sidecar_target)):
             if os.path.normcase(source) != os.path.normcase(target) and os.path.lexists(target):
                 raise ValueError("Cannot change the date: %s already exists." % target)
@@ -347,7 +350,7 @@ class App:
                 raise
 
     def _save_date(self, old, new, data, before):
-        self._check_date_target(old, new)
+        self._check_date_target(old, new, before)
         os.makedirs(os.path.dirname(new.path), exist_ok=True)
         moved, written = [], False
         try:

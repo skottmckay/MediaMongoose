@@ -58,8 +58,9 @@ async function refreshLibrary() {
   if (version === libraryUpdated) return;
   const scope = captureView();
   await refreshCollections();
-  await loadList(scope.cid, scope.key, scope);
-  libraryUpdated = Math.max(libraryUpdated, version);
+  if (await loadList(scope.cid, scope.key, scope)) {
+    libraryUpdated = Math.max(libraryUpdated, version);
+  }
 }
 
 async function receive(next) {
@@ -69,8 +70,9 @@ async function receive(next) {
     choices.allow_download = choices.update_dates = false;
     choices.prefer = 'existing';
   }
-  const committedChanged = (job?.committed ?? 0) !== (previous?.id === job?.id ? previous?.committed ?? 0 : 0);
-  const finished = ['completed', 'cancelled'].includes(job?.state)
+  const committed = job?.committed ?? 0;
+  const committedChanged = committed !== (previous?.id === job?.id ? previous?.committed ?? 0 : 0);
+  const finished = committed > 0 && ['completed', 'cancelled'].includes(job?.state)
     && (previous?.id !== job.id || previous?.state !== job.state);
   if (committedChanged || finished) {
     libraryVersion++;

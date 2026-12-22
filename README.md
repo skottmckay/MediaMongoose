@@ -6,8 +6,9 @@ Windows and macOS Apple Silicon; no cloud account or OneDrive setup is required.
 - [Install the app, dependencies, or run from source](INSTALL.md)
 - [Developer documentation](DEVELOPER.md)
 
-Windows standalone previews are available as unsigned directory packages. Native macOS packaging is
-configured, but native validation and release signing/notarization are still required.
+MediaMongoose has no public release. Windows development previews are unsigned directory packages.
+Native macOS packaging is configured, but native validation and release signing/notarization are
+still required.
 
 ## Start here
 
@@ -91,6 +92,7 @@ Review the destination before saving: the media and its metadata move together t
 year/month and timestamped filename. IDs and collection membership are preserved. Collisions are
 rejected rather than overwritten. Date changes can be undone during the same running server session.
 Open cloud-only media first; correcting the date does not itself download originals.
+Dates on media with a separate track archive can only be corrected within the same year/month.
 
 ## Import photos and videos
 
@@ -104,7 +106,8 @@ In the Standard grid, select **Import**, including when the library is empty:
    The preference resolves conflicts only: if one item has a value and the other does not, that
    value survives. Tags and people are combined.
 4. Optionally select **Apply resolved capture dates** for the whole batch. This is independent of
-   the descriptive preference; existing manual dates stay protected.
+   the descriptive preference. Existing manual dates stay protected, and large unresolved date
+   differences or moves that would break a track-archive reference are reported without changing the date.
 5. Review the imported, merged, already-imported, skipped, needs-review and failed counts.
 
 Imports always go into the global library, not the currently open curated collection. Required video

@@ -1,5 +1,6 @@
 """Double-click desktop entry point for MediaMongoose."""
 import argparse
+from contextlib import ExitStack
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -233,6 +234,33 @@ class LauncherWindow:
             raise
 
 
+def _check_native_splash():
+    import tkinter as tk
+
+    try:
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            StartupSplash(root).close()
+        finally:
+            root.destroy()
+    except tk.TclError as error:
+        raise RuntimeError(f"Native Tcl/Tk splash startup failed: {error}") from error
+
+
+def _stop_smoke_viewer(service):
+    service.stop()
+    worker = service.worker
+    if worker is not None:
+        worker.join(30)
+    status = service.snapshot()
+    worker_alive = worker is not None and worker.is_alive()
+    if status["state"] != "stopped" or worker_alive:
+        detail = f": {status['error']}" if status["error"] else ""
+        raise RuntimeError(f"{service.mode.capitalize()} did not stop cleanly "
+                           f"(state: {status['state']}, worker alive: {worker_alive}){detail}")
+
+
 def smoke_test(report_path):
     """Verify a frozen directory without opening any real library/config or relying on installed tools."""
     report_path = Path(report_path)
@@ -245,7 +273,6 @@ def smoke_test(report_path):
         import urllib.request
         from PIL import Image
         import pillow_heif
-        import config
         import places
         from launcher_runtime import SingleInstance, ViewerProcess
         from json_files import write_json
@@ -254,11 +281,17 @@ def smoke_test(report_path):
         if logo.size != (360, 360) or len(logo.getcolors(360 * 360)) < 2:
             raise RuntimeError("The packaged splash/background logo could not be rendered.")
         report["checks"].append("splash and launcher artwork")
-        with tempfile.TemporaryDirectory(prefix="mediamongoose-bundle-check-") as temporary:
+        if report["frozen"]:
+            _check_native_splash()
+            report["checks"].append("native Tcl/Tk splash startup")
+        with tempfile.TemporaryDirectory(prefix="mediamongoose-bundle-check-") as temporary, ExitStack() as cleanup:
             base = Path(temporary)
             owner, second = SingleInstance(base / "owner"), SingleInstance(base / "owner")
             standard = ViewerProcess("standard", str(base / "app" / "config.json"))
             preview = ViewerProcess("preview", str(base / "app" / "config.json"))
+            cleanup.callback(owner.close)
+            cleanup.callback(second.close)
+            cleanup.callback(_stop_smoke_viewer, standard)
             try:
                 if not owner.acquire() or second.acquire() or not owner.focus_requested.wait(2):
                     raise RuntimeError("Single-instance activation failed.")
@@ -299,23 +332,14 @@ def smoke_test(report_path):
                     raise RuntimeError("Offline reverse-geocoding data is missing.")
                 report["checks"].extend(["simultaneous Standard/Preview", "first-run setup", "static assets",
                                          "HEIF thumbnail", "offline geocoding"])
-                preview.stop()
-                preview.worker.join(30)
-                if preview.snapshot()["state"] != "stopped":
-                    raise RuntimeError("Preview did not stop.")
-                if json.loads(get(standard, "api/status"))["state"] != "setup":
-                    raise RuntimeError("Stopping Preview affected Standard.")
-                report["checks"].append("independent graceful shutdown")
-                if Path(standard.config_path).exists():
-                    raise RuntimeError("Smoke check unexpectedly created a config.")
-                report["success"] = True
             finally:
-                for service in (standard, preview):
-                    service.stop()
-                    if service.worker:
-                        service.worker.join(30)
-                second.close()
-                owner.close()
+                _stop_smoke_viewer(preview)
+            if json.loads(get(standard, "api/status"))["state"] != "setup":
+                raise RuntimeError("Stopping Preview affected Standard.")
+            if Path(standard.config_path).exists():
+                raise RuntimeError("Smoke check unexpectedly created a config.")
+        report["checks"].append("independent graceful shutdown")
+        report["success"] = True
     except Exception as error:
         report["error"] = "%s: %s" % (type(error).__name__, error)
         logging.exception("Standalone smoke test failed")

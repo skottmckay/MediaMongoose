@@ -11,7 +11,7 @@ Supported package targets are **Windows x64** and **macOS Apple Silicon (arm64)*
 Mac package. Windows native/frozen checks have passed; the macOS packaging workflow still needs
 native validation. Minimum supported OS versions require release qualification.
 
-Current packages are **unsigned development previews**, not signed public releases. Do not bypass
+There is no public release. Current packages are **unsigned development previews**. Do not bypass
 SmartScreen, Gatekeeper or other untrusted-software warnings. Public releases require code signing
 and, on macOS, notarization.
 

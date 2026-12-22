@@ -22,6 +22,11 @@ def _clock_difference(a, b):
     return abs((metadata.capture_clock(a) - metadata.capture_clock(b)).total_seconds())
 
 
+def legacy_date_conflict(saved, reference):
+    saved, reference = parse_date(saved), parse_date(reference)
+    return bool(saved and reference and _clock_difference(saved, reference) > LEGACY_PROTECTION_HOURS * 3600)
+
+
 def choose_date(data, kind, *, embedded=None, container=None, fresh=False,
                 tolerance=SMALL_DIFFERENCE_SECONDS, suggestions=()):
     """Resolve supplied evidence without reading media or assuming the current machine's timezone.
@@ -53,8 +58,7 @@ def choose_date(data, kind, *, embedded=None, container=None, fresh=False,
         embedded = container
     original = parse_date(data.get("original_date_taken"))
     reference = embedded or original
-    if (not fresh and reference and current
-            and _clock_difference(current, reference) > LEGACY_PROTECTION_HOURS * 3600):
+    if not fresh and legacy_date_conflict(current, reference):
         return {"status": "protected_legacy", "reason": "sidecar differs by >48 hours; preserve and review"}
     apple_times = [parse_date(record.get("date_taken")) for record in metadata.source_records(data, "iphoto")]
     apple_times = [when for when in apple_times if when is not None and when.tzinfo is not None]

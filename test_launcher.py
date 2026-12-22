@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
@@ -182,11 +183,64 @@ class LauncherRuntimeTests(unittest.TestCase):
             self.standard.start(port=0)
             self.assertTrue(entered.wait(5))
             self.assertTrue(self.standard.stop())
-            self.assertEqual(self.standard.snapshot()["state"], "starting")
+            self.assertEqual(self.standard.snapshot()["state"], "stopping")
+            self.assertFalse(self.standard.stop())
+            self.assertEqual(self.standard.snapshot()["url"], "")
             release.set()
             wait(self.standard, "stopped")
             self.standard.worker.join(5)
         self.assertIsNone(self.standard.httpd)
+
+    def test_stop_drains_setup_confirmation_before_closing_the_activated_app(self):
+        self.standard.start(port=0)
+        url = wait(self.standard, "running")["url"]
+        httpd = self.standard.httpd
+        entered, release, closing = threading.Event(), threading.Event(), threading.Event()
+        initialize, close_server, close_app = config.initialize, httpd.server_close, runtime.server.App.close
+        closed_apps = []
+
+        def delayed(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("setup test timed out")
+            return initialize(*args, **kwargs)
+
+        def observe_server_close():
+            closing.set()
+            close_server()
+
+        def observe_app_close(app):
+            close_app(app)
+            closed_apps.append(app)
+
+        root = str(self.base / "library")
+        checked = config.inspect_directory(root, str(self.path.parent), create=True)
+        body = {"root": root, "revision": checked["revision"], "create": True,
+                "token": get(self.standard)["setup_token"]}
+
+        def confirm():
+            request = urllib.request.Request(url + "api/setup", json.dumps(body).encode("utf-8"),
+                                             {"X-Viewer": "1", "Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        with mock.patch.object(config, "initialize", side_effect=delayed), \
+                mock.patch.object(httpd, "server_close", side_effect=observe_server_close), \
+                mock.patch.object(runtime.server.App, "close", observe_app_close), ThreadPoolExecutor(1) as pool:
+            request = pool.submit(confirm)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertTrue(self.standard.stop())
+                self.assertTrue(closing.wait(5))
+                self.standard.worker.join(.1)
+                self.assertEqual(self.standard.snapshot()["state"], "stopping")
+                self.assertEqual(closed_apps, [])
+            finally:
+                release.set()
+            self.assertTrue(request.result(5)["started"])
+            wait(self.standard, "stopped")
+        self.assertEqual(closed_apps, [httpd.app])
+        self.assertEqual(config.load(str(self.path)).root, root)
 
     def test_idle_browser_keepalive_does_not_prevent_graceful_stop(self):
         self.standard.start(port=0)
@@ -198,8 +252,10 @@ class LauncherRuntimeTests(unittest.TestCase):
         response = connection.getresponse()
         self.assertEqual(response.status, 200)
         response.read()  # leave the browser-style keepalive socket open
-        self.standard.stop()
-        wait(self.standard, "stopped", timeout=5)
+        with mock.patch.object(self.standard.httpd, "handle_error") as handle_error:
+            self.standard.stop()
+            wait(self.standard, "stopped", timeout=5)
+            handle_error.assert_not_called()
 
     def test_graceful_stop_preserves_active_import_job_for_resume(self):
         import import_service
@@ -291,6 +347,33 @@ class LauncherPackagingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 launcher.smoke_test(str(report))
 
+    def test_smoke_reports_failure_when_standard_shutdown_does_not_finish_cleanly(self):
+        stop = runtime.ViewerProcess._stop
+
+        def failing_standard_stop(service):
+            stop(service)
+            if service.mode == "standard":
+                with service.lock:
+                    service.state, service.error = "error", "shutdown failure fixture"
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(runtime.ViewerProcess, "_stop", failing_standard_stop):
+            report = Path(folder, "report.json")
+            self.assertEqual(launcher.smoke_test(str(report)), 1)
+            data = json.loads(report.read_text())
+            self.assertFalse(data["success"])
+            self.assertIn("Standard did not stop cleanly", data["error"])
+
+    def test_frozen_smoke_fails_on_tk_initialization_errors(self):
+        import tkinter
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(tkinter, "Tk", side_effect=tkinter.TclError("Tk unavailable fixture")):
+            report = Path(folder, "report.json")
+            self.assertEqual(launcher.smoke_test(str(report)), 1)
+            data = json.loads(report.read_text())
+            self.assertTrue(data["frozen"])
+            self.assertFalse(data["success"])
+            self.assertIn("Tcl/Tk splash startup failed", data["error"])
 
 if __name__ == "__main__":
     unittest.main()

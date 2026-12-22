@@ -169,6 +169,8 @@ Standard date correction uses paired moves and collision checks, preserves IDs/m
 metadata/media mtimes, records prior date/source/path in `date_history`, and supports session Undo.
 Version-one records do not extend `previous_names`; legacy records can. The underlying correction
 helper retains conservative legacy filename/folder rules for maintenance, not Preview editing.
+Reject cross-month date corrections on items that reference a separate track archive: moving only
+the media/sidecar would break the relative reference.
 
 ## Managed Import
 
@@ -191,6 +193,9 @@ See the [user workflow](README.md#import-photos-and-videos) and
 - Freeze/persist the UTC import event time. Merge provenance/history idempotently on replay.
 - The batch date-relocation opt-in is separate from scalar preference; protect existing manual dates.
   Publish matching media/metadata destinations, never just a sidecar date.
+  Keep the retained date when a legacy date differs by more than 48 hours, or an incoming nonmanual
+  date differs by more than 48 hours. A reviewed explicit incoming manual date can move a version-one
+  nonmanual item. Retain dates if a move would separate media from its track archive.
 - Preserve curated membership. Import neither automatically adds to the current collection nor
   restores historical albums/deleted members.
 - Resolve dates/hash originals before conversion. Reuse checked codecs/duration/date/location/full
@@ -203,10 +208,12 @@ snapshots, before-images, commit records and pending transactions are recovery d
 probing/conversion outside the index mutation lock, and revalidate source/target evidence before
 short filesystem/index commits.
 
-Media/metadata pair publication is not a single atomic filesystem operation. Use no-overwrite
-ownership checks, persist intent and before-images, verify full copied digests/output metadata,
-then acknowledge the committed row. On restart, verify committed pairs or roll back unfinished
-pairs before resuming. Uncertain ownership/external edits stop recovery rather than overwrite data.
+Media/metadata pair publication is not a single atomic filesystem operation. Persist intent and
+before-images, write and verify staged output before no-overwrite publication, then acknowledge
+the committed row. Bind parsed destination metadata and its digest to the same byte snapshot.
+On restart, verify committed pairs or roll back unfinished pairs before resuming. Verify both
+ownership and content of published files even before the commit record. Uncertain ownership or
+external edits stop recovery rather than overwrite data.
 Do not remove an unfinished job or destination-ownership record to work around a conflict.
 
 One OS-backed writer lock coordinates the destination per computer/user, including different configs.
@@ -318,7 +325,10 @@ collaborators. Prefer generated-media integration tests through config/service/H
 decision tests for hard branches, and a small set of native/package checks.
 
 Use disposable generated/copied fixtures, an isolated config and non-synced scratch; never a real
-photo library or Recycle Bin. Windows example after choosing a writable non-synced scratch location:
+photo library for validation. The default tests skip the real Recycle Bin test; the Windows hosted
+CI job explicitly opts into it for a generated fixture. Only with approval, set
+`MEDIAMONGOOSE_TEST_REAL_TRASH=1` for `python -m unittest test_recycle.RealBinTest` on Windows.
+Windows server example after choosing a writable non-synced scratch location:
 
 ```powershell
 python server.py --config "D:\temp\MediaMongoose-check\config.json" --port 0 --no-browser
@@ -364,9 +374,10 @@ if ($process.ExitCode -ne 0 -or $result.success -ne $true -or $result.frozen -ne
 ```
 
 On macOS use `MediaMongoose.app/Contents/MacOS/MediaMongoose --smoke-test <absolute report path>`.
-The isolated check covers single-instance activation, simultaneous viewers, setup/assets, logo,
-HEIF, offline geocoding and shutdown, without opening the real config/library. Also verify the actual
-ZIP checksum/current assets. macOS ZIP creation uses `ditto` to preserve `.app` structure/signatures.
+The isolated frozen check starts and closes the native Tcl/Tk splash and covers single-instance
+activation, simultaneous viewers, the setup endpoint/assets, logo, HEIF, offline geocoding and
+complete shutdown of both viewers. It never opens the real config/library. Also verify the actual ZIP
+checksum/current assets. macOS ZIP creation uses `ditto` to preserve `.app` structure/signatures.
 
 The manually triggered [package workflow](.github/workflows/package.yml) builds each target natively
 and uploads checked **unsigned development previews**. It does not publish trusted public releases.

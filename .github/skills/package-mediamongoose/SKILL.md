@@ -121,9 +121,10 @@ uses native `ditto` for the release ZIP; do not substitute a generic recursive Z
 ## Verify the deliverable
 
 - Read the actual smoke report and require both `success: true` and `frozen: true`. It checks
-  isolated Standard/Preview lifecycle, first-run setup, single-instance activation, browser assets,
-  logo rendering, HEIF thumbnails and offline reverse geocoding. It creates generated fixtures,
-  never opens the default config/library, and cleans its fixture directories.
+  native Tcl/Tk splash startup, isolated Standard/Preview startup and complete shutdown, the setup
+  endpoint, single-instance activation, browser assets, logo rendering, HEIF thumbnails and offline
+  reverse geocoding. It creates generated fixtures, never opens the default config/library, and
+  cleans its fixture directories.
 - Verify the ZIP digest against its adjacent `.zip.sha256` file. The checksum record contains the
   archive basename, so run a checksum-file utility from the distribution directory.
 - Confirm the packaged `logo.png` matches the current [logo](../../../logo.png) and packaged static
