@@ -2,13 +2,61 @@ name: Package unsigned previews
 
 on:
   workflow_dispatch:
+    inputs:
+      create_draft:
+        description: Create a draft prerelease (run on an existing vVERSION tag)
+        type: boolean
+        default: false
+  push:
+    tags: ["v*"]
 
 permissions:
   contents: read
 
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      create_draft: ${{ steps.version.outputs.create_draft }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Validate release version and tag
+        id: version
+        env:
+          CREATE_DRAFT: ${{ inputs.create_draft || false }}
+        shell: python
+        run: |
+          import os
+          import sys
+          sys.path.insert(0, os.getcwd())
+          import build_app
+          tag = os.environ["GITHUB_REF_NAME"] if os.environ["GITHUB_REF_TYPE"] == "tag" else None
+          requested = os.environ["CREATE_DRAFT"] == "true"
+          if requested and tag is None:
+              raise ValueError("Select an existing vVERSION tag to create a draft prerelease.")
+          version = build_app.launcher_version(tag)
+          draft = os.environ["GITHUB_EVENT_NAME"] == "push" or requested
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={version}\ntag={tag or ''}\ncreate_draft={str(draft).lower()}\n")
+
+  tests:
+    needs: metadata
+    uses: ./.github/workflows/mediaview.yml
+
   package:
     name: ${{ matrix.target }} (unsigned)
+    needs: [metadata, tests]
     strategy:
       fail-fast: false
       matrix:
@@ -16,7 +64,7 @@ jobs:
           - os: windows-latest
             target: windows-x64
             architecture: x64
-          - os: macos-14-arm64
+          - os: macos-latest
             target: macos-arm64
             architecture: arm64
     runs-on: ${{ matrix.os }}
@@ -26,6 +74,8 @@ jobs:
       PACKAGE_DIR: package/${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -37,30 +87,9 @@ jobs:
           python -m pip install --only-binary=:all: -r requirements-build.txt
       - name: Check dependency compatibility
         run: python -m pip check
-      - name: Build native directory package and ZIP
-        run: python build_app.py
-      - name: Smoke test frozen Windows executable
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $dist = Join-Path $PWD $env:PACKAGE_DIR
-          $report = Join-Path (Join-Path $PWD $env:BUILD_DIR) 'smoke-report.json'
-          $executable = Join-Path $dist 'MediaMongoose\MediaMongoose.exe'
-          # A windowed executable must be waited on explicitly, not invoked like a console command.
-          $process = Start-Process -FilePath $executable -ArgumentList @('--smoke-test', "`"$report`"") -PassThru -Wait
-          if ($process.ExitCode -ne 0) { throw "Frozen smoke test exited $($process.ExitCode)" }
-          if (-not (Test-Path -LiteralPath $report)) { throw 'Frozen smoke report is missing' }
-          $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
-          if ($result.success -ne $true -or $result.frozen -ne $true) { throw "Frozen smoke report failed: $(Get-Content -LiteralPath $report -Raw)" }
-      - name: Smoke test frozen macOS app executable
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          dist="$GITHUB_WORKSPACE/$PACKAGE_DIR"
-          report="$GITHUB_WORKSPACE/$BUILD_DIR/smoke-report.json"
-          "$dist/MediaMongoose.app/Contents/MacOS/MediaMongoose" --smoke-test "$report"
-          python -c 'import json, sys; report = json.load(open(sys.argv[1], encoding="utf-8")); assert report.get("success") is True and report.get("frozen") is True, report' "$report"
-      - name: Upload unsigned local-preview artifacts
+      - name: Build and verify the extracted native ZIP
+        run: python build_app.py --verify
+      - name: Upload verified unsigned previews
         uses: actions/upload-artifact@v4
         with:
           name: MediaMongoose-${{ matrix.target }}-unsigned
@@ -69,7 +98,7 @@ jobs:
             ${{ env.PACKAGE_DIR }}/*.zip
             ${{ env.PACKAGE_DIR }}/*.sha256
             ${{ env.PACKAGE_DIR }}/*.dependencies.json
-            ${{ env.BUILD_DIR }}/smoke-report.json
+            ${{ env.PACKAGE_DIR }}/*.smoke-report.json
       - name: Upload smoke diagnostics after failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -77,3 +106,45 @@ jobs:
           name: MediaMongoose-${{ matrix.target }}-smoke-failure
           if-no-files-found: ignore
           path: ${{ env.BUILD_DIR }}/smoke-report.json
+
+  release:
+    name: Create draft prerelease
+    needs: [metadata, package]
+    if: needs.metadata.outputs.create_draft == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: MediaMongoose-*-unsigned
+          path: release-assets
+      - name: Publish both verified packages as a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_sha=$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)
+          if [[ "$actual_sha" != "$SOURCE_SHA" ]]; then
+            echo "Release tag no longer points to the tested commit." >&2
+            exit 1
+          fi
+          assets=()
+          for target in windows-x64 macos-arm64; do
+            folder="release-assets/MediaMongoose-$target-unsigned"
+            stem="MediaMongoose-$VERSION-$target-unsigned"
+            for suffix in .zip .zip.sha256 .dependencies.json .smoke-report.json; do
+              asset="$folder/$stem$suffix"
+              test -s "$asset"
+              assets+=("$asset")
+            done
+            (cd "$folder" && sha256sum --check "$stem.zip.sha256")
+          done
+          gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --draft --prerelease \
+            --title "MediaMongoose $VERSION (unsigned preview)" \
+            --notes "Unsigned development previews for Windows x64 and macOS Apple Silicon. Both native ZIPs passed source tests and extracted-app smoke checks. FFmpeg/ffprobe and Hugin are external dependencies. See INSTALL.md at this tag for setup. Code signing, notarization and native end-user qualification remain release gates; do not bypass operating-system security warnings. Review this draft before publishing."

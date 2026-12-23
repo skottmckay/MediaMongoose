@@ -349,7 +349,7 @@ CPython 3.13 or 3.14 plus Tcl/Tk, in a dedicated environment:
 python -m venv "D:\temp\MediaMongoose-build-env"
 & "D:\temp\MediaMongoose-build-env\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements-build.txt
 & "D:\temp\MediaMongoose-build-env\Scripts\python.exe" -m pip check
-& "D:\temp\MediaMongoose-build-env\Scripts\python.exe" build_app.py
+& "D:\temp\MediaMongoose-build-env\Scripts\python.exe" build_app.py --verify
 ```
 
 Examples assume an agreed non-synced scratch path; use native equivalents on macOS. Requirements and
@@ -368,8 +368,13 @@ SciPy imports, Tcl/Tk ZIP resources, browser assets, `logo.png` and helper impor
 Outputs are a directory/app, versioned ZIP, SHA-256 checksum, dependency inventory and notices.
 No FFmpeg/Hugin, configs, media or jobs are bundled. Inventory records Python; separately pin/record
 its native Tcl/Tk version for repeatable release inputs. Do not claim byte-identical signed builds.
+`--verify` checks the ZIP checksum, extracts into fresh build scratch, compares the packaged logo,
+static assets, license and dependency inventory with the checkout, and runs that extracted app's
+frozen smoke check with a 120-second timeout. macOS extraction uses native `ditto` to preserve the
+bundle. A successful check adds a versioned `.smoke-report.json` beside the ZIP, binding the result
+to that archive's SHA-256. A failure prevents CI from uploading a successful package artifact.
 
-Run the **frozen executable** against a new absolute report path:
+To check an already-built **frozen executable** separately, use a new absolute report path:
 
 ```powershell
 $dist = Join-Path $PWD 'package\windows-x64'
@@ -388,8 +393,28 @@ activation, simultaneous viewers, the setup endpoint/assets, logo, HEIF, offline
 complete shutdown of both viewers. It never opens the real config/library. Also verify the actual ZIP
 checksum/current assets. macOS ZIP creation uses `ditto` to preserve `.app` structure/signatures.
 
-The manually triggered [package workflow](.github/workflows/package.yml) builds each target natively
-and uploads checked **unsigned development previews**. It does not publish trusted public releases.
+### ZIP prerelease workflow
+
+The [package workflow](.github/workflows/package.yml) runs the reusable Windows/macOS source-test
+workflow for the exact checkout, then builds both native targets with pinned packaging dependencies.
+Only verified ZIPs, checksums, dependency inventories and archive-bound smoke reports become artifacts.
+
+- **Validate without releasing:** run **Package unsigned previews** manually on a branch with
+  **create_draft** left false. Download the two unsigned artifacts from the successful run.
+- **Prepare a prerelease:** update the literal `VERSION` in `launcher.py`, commit it, and push a tag
+  exactly matching `v<VERSION>` (for example `v0.1.2`). The tag push runs tests and both package jobs.
+  Alternatively, manually run the workflow on that existing tag with **create_draft** true.
+  A mismatched tag or a draft request on a branch fails before tests/builds.
+- **Review and publish:** only after both native packages pass, the final job creates one **draft,
+  prerelease** GitHub Release with both ZIPs and their checksums, inventories and smoke reports.
+  Check release notes and perform native end-user qualification before manually publishing.
+  The tag must still point at the tested commit. Existing releases/assets are never overwritten.
+  A failed test/build blocks draft creation. An upload failure can leave an incomplete draft: inspect
+  and remove it before retrying. Use a new version/tag if source changes are needed; do not move tags.
+
+The repository must permit Actions and the release job's `contents: write` token. Dispatching requires
+workflow access; creating/pushing tags requires repository write access. Builds/tests have only
+`contents: read`. Nothing automatically publishes a draft or marks an unsigned preview as trusted.
 Native Mac Finder/Trash/provider/Safari/permissions checks, Developer ID/notarization and Windows
 public code signing remain release gates. Never bypass OS untrusted-software warnings.
 

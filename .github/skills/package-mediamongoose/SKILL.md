@@ -124,6 +124,11 @@ uses native `ditto` for the release ZIP; do not substitute a generic recursive Z
 
 ## Verify the deliverable
 
+- For CI-equivalent verification, add `--verify` to `build_app.py`. It checks the checksum, extracts
+  the ZIP with native bundle preservation, compares source assets and inventory, and smoke-tests the
+  extracted app with a 120-second timeout. It writes the ordinary work smoke report plus an
+  archive-bound `.smoke-report.json` beside the ZIP. Do not then reuse that existing smoke-report path
+  for another run; choose a fresh report if doing an additional manual check.
 - Read the actual smoke report and require both `success: true` and `frozen: true`. It checks
   native Tcl/Tk splash and setup dialog startup, isolated Standard/Preview startup and complete shutdown, the setup
   endpoint, single-instance activation, browser assets, logo rendering, HEIF thumbnails and offline
@@ -155,8 +160,11 @@ uses native `ditto` for the release ZIP; do not substitute a generic recursive Z
 
 ## CI and release limits
 
-With approval to run GitHub Actions, the manually triggered **Package unsigned previews** workflow
-can build both targets on their respective native runners. Use the user's approved ref; local changes
+With approval to run GitHub Actions, **Package unsigned previews** can validate both targets on their
+native runners. A manual branch run defaults to artifacts only. Matching `v<VERSION>` tag pushes,
+or a manual run on that tag with `create_draft` enabled, create a draft prerelease only after source
+tests and both extracted-ZIP checks pass. No draft is automatically published. See the developer
+guide for the release procedure and required Actions permissions. Use the user's approved ref; local changes
 must be committed/pushed before CI can build them. Do not push merely to make packaging possible.
 Inspect both jobs' results and smoke reports before claiming both packages succeeded.
 

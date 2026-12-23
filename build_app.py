@@ -22,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 NAME = "MediaMongoose"
+STATIC_EXTENSIONS = {".html", ".css", ".js", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2"}
 
 
 def native_target():
@@ -38,7 +39,7 @@ def native_target():
     raise ValueError("Build on native Windows AMD64 or macOS arm64; cross-building is unsupported.")
 
 
-def launcher_version():
+def launcher_version(tag=None):
     tree = ast.parse((ROOT / "launcher.py").read_text(encoding="utf-8"))
     for node in tree.body:
         if (isinstance(node, ast.Assign)
@@ -48,6 +49,8 @@ def launcher_version():
                 and isinstance(node.value.value, str)):
             version = node.value.value
             if re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?", version):
+                if tag is not None and tag != "v" + version:
+                    raise ValueError(f"Release tag {tag!r} must match launcher version v{version}.")
                 return version
     raise ValueError("launcher.py must expose a literal VERSION such as '0.1.0'.")
 
@@ -169,7 +172,7 @@ datas = [(str(root / "LICENSE"), "."),
          ({str(notices)!r}, "third_party")]
 datas += {list(tk_resources)!r}
 static = root / "static"
-extensions = {{".html", ".css", ".js", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2"}}
+extensions = {sorted(STATIC_EXTENSIONS)!r}
 for file in sorted(static.rglob("*")):
     if file.is_file() and file.suffix.lower() in extensions:
         if file.is_symlink() or not file.resolve().is_relative_to(static.resolve()):
@@ -245,8 +248,55 @@ def archive_app(application, archive, target):
     return checksum
 
 
+def verify_package(archive, inventory, work, target, version):
+    """Check and smoke-test the actual ZIP without accessing the default library/config."""
+    with archive.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    expected = f"{digest}  {archive.name}\n"
+    if archive.with_suffix(".zip.sha256").read_text(encoding="ascii") != expected:
+        raise ValueError("ZIP checksum does not match the archive.")
+    unpacked = work / "zip-check"
+    unpacked.mkdir()
+    if target == "macos-arm64":
+        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), str(unpacked)], check=True)
+        app = unpacked / (NAME + ".app")
+        resources = app / "Contents" / "Resources"
+        executable = app / "Contents" / "MacOS" / NAME
+    else:
+        with zipfile.ZipFile(archive) as source:
+            source.extractall(unpacked)
+        app = unpacked / NAME
+        resources = app / "_internal"
+        executable = app / (NAME + ".exe")
+    if not executable.is_file():
+        raise ValueError(f"Extracted ZIP is missing its executable: {executable}")
+    files = [(ROOT / name, resources / name) for name in ("LICENSE", "logo.png")]
+    files += [(path, resources / path.relative_to(ROOT))
+              for path in sorted((ROOT / "static").rglob("*"))
+              if path.is_file() and path.suffix.lower() in STATIC_EXTENSIONS]
+    files.append((inventory, resources / "third_party" / "dependencies.json"))
+    for source, packaged in files:
+        if source.read_bytes() != packaged.read_bytes():
+            raise ValueError(f"Extracted ZIP contains a stale or incorrect asset: {packaged}")
+    report = work / "smoke-report.json"
+    subprocess.run([str(executable), "--smoke-test", str(report)], check=True, timeout=120)
+    data = json.loads(report.read_text(encoding="utf-8"))
+    platform_name = "darwin" if target == "macos-arm64" else "win32"
+    if (data.get("success") is not True or data.get("frozen") is not True
+            or data.get("version") != version or data.get("platform") != platform_name):
+        raise ValueError(f"Extracted ZIP smoke report failed: {data}")
+    data.update(archive=archive.name, sha256=digest, target=target)
+    verified = archive.with_suffix(".smoke-report.json")
+    with verified.open("x", encoding="utf-8") as output:
+        json.dump(data, output, indent=2)
+        output.write("\n")
+    return verified
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify", action="store_true",
+                        help="Verify the ZIP checksum and current assets, then smoke-test the extracted app.")
     parser.add_argument("--dist-dir", type=Path,
                         help="Output path for the app, ZIP, checksum and dependency inventory "
                              "(default: package/<native-target> in the checkout, replaced by "
@@ -307,10 +357,14 @@ def main(argv=None):
         shutil.move(staged_app, application)
         shutil.copyfile(source_inventory, inventory)
         checksum = archive_app(application, archive, target)
+        if args.verify:
+            verified = verify_package(archive, inventory, work, target, version)
     except (OSError, ValueError, ImportError, importlib.metadata.PackageNotFoundError,
-            subprocess.CalledProcessError) as error:
+            subprocess.CalledProcessError, subprocess.TimeoutExpired, zipfile.BadZipFile) as error:
         parser.exit(1, f"Packaging failed: {error}\n")
     print(f"Unsigned preview: {archive}\nSHA256: {checksum}\nDependencies: {inventory}")
+    if args.verify:
+        print(f"Verified extracted ZIP: {verified}")
     return 0
 
 

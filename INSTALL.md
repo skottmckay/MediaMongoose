@@ -11,7 +11,14 @@ Supported package targets are **Windows x64** and **macOS Apple Silicon (arm64)*
 Mac package. Windows native/frozen checks have passed; the macOS packaging workflow still needs
 native validation. Minimum supported OS versions require release qualification.
 
-There is no public release. Current packages are **unsigned development previews**. Do not bypass
+There is no public release yet. When published, ZIP previews will appear under
+[GitHub Releases](https://github.com/skottmckay/MediaMongoose/releases). Choose `windows-x64` for
+Windows or `macos-arm64` for Apple Silicon; do not download GitHub's automatic source-code ZIP
+as an app. Each app ZIP has an adjacent `.zip.sha256` checksum, dependency inventory and smoke report.
+On Windows, compare `Get-FileHash -Algorithm SHA256 <ZIP>` with that checksum; on macOS, run
+`shasum -a 256 -c <ZIP>.sha256` from the directory containing both files.
+
+Current packages are **unsigned development previews**. Do not bypass
 SmartScreen, Gatekeeper or other untrusted-software warnings. Public releases require code signing
 and, on macOS, notarization.
 
@@ -27,7 +34,7 @@ Ordinary use does not require administrator rights.
 
 ### macOS Apple Silicon
 
-Build/download a native arm64 package that has passed the release checks. Keep the complete
+Extract the native arm64 app ZIP using Finder's Archive Utility. Keep the complete
 `MediaMongoose.app` bundle and open it in Finder. Do not launch a Windows executable or assume an
 old Intel bundle provides Apple Silicon support.
 

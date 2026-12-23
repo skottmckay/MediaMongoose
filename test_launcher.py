@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -392,6 +393,88 @@ class LauncherRuntimeTests(unittest.TestCase):
 
 
 class LauncherPackagingTests(unittest.TestCase):
+    def test_release_tag_must_match_the_literal_app_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "launcher.py").write_text('VERSION = "1.2.3"\n', encoding="utf-8")
+            with mock.patch.object(build_app, "ROOT", root):
+                self.assertEqual(build_app.launcher_version(), "1.2.3")
+                self.assertEqual(build_app.launcher_version("v1.2.3"), "1.2.3")
+                for tag in ("v1.2.4", "1.2.3", "main", "v1.2.3\n"):
+                    with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "must match"):
+                        build_app.launcher_version(tag)
+
+    def _zip_fixture(self, base):
+        root, dist, work = base / "source", base / "dist", base / "work"
+        resources = dist / "MediaMongoose" / "_internal"
+        for name in ("LICENSE", "logo.png", "static/app.js"):
+            source = root / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(("fixture " + name).encode())
+            output = resources / name
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, output)
+        inventory = dist / "MediaMongoose-1.2.3-windows-x64-unsigned.dependencies.json"
+        inventory.write_text('{"version": "1.2.3"}', encoding="utf-8")
+        (resources / "third_party").mkdir()
+        shutil.copyfile(inventory, resources / "third_party" / "dependencies.json")
+        (dist / "MediaMongoose" / "MediaMongoose.exe").write_bytes(b"fixture executable")
+        archive = dist / "MediaMongoose-1.2.3-windows-x64-unsigned.zip"
+        build_app.archive_app(dist / "MediaMongoose", archive, "windows-x64")
+        work.mkdir()
+        return root, archive, inventory, work
+
+    def test_zip_verification_runs_the_extracted_app_and_exports_bound_smoke_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, archive, inventory, work = self._zip_fixture(Path(folder))
+
+            def smoke(command, **kwargs):
+                self.assertEqual(command, [str(work / "zip-check" / "MediaMongoose" / "MediaMongoose.exe"),
+                                           "--smoke-test", str(work / "smoke-report.json")])
+                self.assertEqual(kwargs, {"check": True, "timeout": 120})
+                Path(command[2]).write_text(json.dumps({"success": True, "frozen": True,
+                                                       "version": "1.2.3", "platform": "win32"}))
+
+            with mock.patch.object(build_app, "ROOT", root), \
+                    mock.patch.object(build_app.subprocess, "run", side_effect=smoke):
+                report = build_app.verify_package(archive, inventory, work, "windows-x64", "1.2.3")
+            data = json.loads(report.read_text())
+            self.assertEqual((data["archive"], data["target"]), (archive.name, "windows-x64"))
+            self.assertTrue(archive.with_suffix(".zip.sha256").read_text().startswith(data["sha256"] + "  "))
+
+    def test_zip_verification_rejects_corruption_and_stale_assets_before_launching(self):
+        for problem in ("checksum", "static asset", "inventory"):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as folder:
+                root, archive, inventory, work = self._zip_fixture(Path(folder))
+                if problem == "checksum":
+                    with archive.open("ab") as output:
+                        output.write(b"changed")
+                elif problem == "static asset":
+                    (root / "static" / "app.js").write_bytes(b"new source revision")
+                else:
+                    inventory.write_text('{"version": "different"}')
+                with mock.patch.object(build_app, "ROOT", root), \
+                        mock.patch.object(build_app.subprocess, "run") as run:
+                    with self.assertRaisesRegex(ValueError, "checksum|stale or incorrect"):
+                        build_app.verify_package(archive, inventory, work, "windows-x64", "1.2.3")
+                run.assert_not_called()
+                self.assertFalse(archive.with_suffix(".smoke-report.json").exists())
+
+    def test_zip_verification_rejects_failed_unfrozen_or_mismatched_smoke_reports(self):
+        for invalid in ({"success": False}, {"frozen": False}, {"version": "0.0.0"}, {"platform": "darwin"}):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as folder:
+                root, archive, inventory, work = self._zip_fixture(Path(folder))
+
+                def smoke(command, **kwargs):
+                    Path(command[2]).write_text(json.dumps({"success": True, "frozen": True,
+                                                           "version": "1.2.3", "platform": "win32", **invalid}))
+
+                with mock.patch.object(build_app, "ROOT", root), \
+                        mock.patch.object(build_app.subprocess, "run", side_effect=smoke):
+                    with self.assertRaisesRegex(ValueError, "smoke report failed"):
+                        build_app.verify_package(archive, inventory, work, "windows-x64", "1.2.3")
+                self.assertFalse(archive.with_suffix(".smoke-report.json").exists())
+
     def test_logo_is_scaled_without_distortion_and_transparency_is_composited(self):
         with tempfile.TemporaryDirectory() as folder:
             module = Path(folder, "launcher.py")
