@@ -12,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import config  # noqa: E402
 import library  # noqa: E402
 import normalize_locations  # noqa: E402
 import normalize_dates  # noqa: E402
@@ -151,6 +152,39 @@ class DateCleanupTests(IndexTestCase):
         self.assertEqual(row["status"], "change")
         self.assertEqual(row["date"], "2017-01-15T09:28:36+09:00")
         self.assertEqual(row["timezone_source"], "matched_local_utc")
+
+    def test_cleanup_through_directory_alias_preserves_media_ids_and_backups(self):
+        self.fixture()
+        self.fixture("holiday/IMG_1.jpg")
+        alias = Path(self.tmp, "alias")
+        if sys.platform == "win32":
+            import _winapi
+            _winapi.CreateJunction(self.root, str(alias))
+            self.addCleanup(os.rmdir, alias)
+        else:
+            alias.symlink_to(self.root, target_is_directory=True)
+            self.addCleanup(alias.unlink)
+        roots = [config.Root("Main", str(alias))]
+        plan = normalize_dates.make_plan(roots)
+        self.assertEqual([row["status"] for row in plan["entries"]], ["change", "change"])
+        before = {row["rel"]: (Path(alias, row["rel"]).read_bytes(),
+                               Path(alias, row["sidecar_rel"]).read_bytes())
+                  for row in plan["entries"]}
+        backup = Path(self.tmp, "backup")
+        escaped = dict(plan, entries=[dict(plan["entries"][0], target_rel=os.path.join("..", "outside.jpg"))])
+        with self.assertRaisesRegex(ValueError, "leaves its media root"):
+            normalize_dates.apply_plan(escaped, roots, str(backup))
+        self.assertFalse(backup.exists())
+
+        self.assertEqual(normalize_dates.apply_plan(plan, roots, str(backup)), 2)
+
+        for row in plan["entries"]:
+            media, raw = before[row["rel"]]
+            self.assertEqual(Path(alias, row["target_rel"]).read_bytes(), media)
+            data = library.read_sidecar(str(Path(alias, row["target_sidecar_rel"])))
+            self.assertEqual((data["id"], data["date_taken"]), (json.loads(raw)["id"], row["date"]))
+            self.assertEqual((backup / "sidecars" / "0" / row["sidecar_rel"]).read_bytes(), raw)
+        self.assertEqual({row["status"] for row in normalize_dates.make_plan(roots)["entries"]}, {"unchanged"})
 
     def test_midnight_month_relocation_and_unorganized_prefix_rules(self):
         old, _ = self.fixture("2017/01/20170101-003000.id.jpg", "2017-01-01T00:30:00",

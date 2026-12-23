@@ -323,6 +323,8 @@ node --experimental-vm-modules --test frontend.test.cjs
 CI runs Windows/macOS tests with FFmpeg/ffprobe. Mock native Trash/provider boundaries, not all internal
 collaborators. Prefer generated-media integration tests through config/service/HTTP contracts, pure
 decision tests for hard branches, and a small set of native/package checks.
+Trim timing fixtures disable B-frames to keep copy boundaries consistent across encoder builds;
+production copy verification and re-encoding fallback remain enabled.
 
 Use disposable generated/copied fixtures, an isolated config and non-synced scratch; never a real
 photo library for validation. The default tests skip the real Recycle Bin test; the Windows hosted

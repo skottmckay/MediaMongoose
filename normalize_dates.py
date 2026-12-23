@@ -59,9 +59,10 @@ def choose_date(data, path, kind, ffprobe=None):
 def _inside(root, rel):
     if not isinstance(rel, str) or os.path.isabs(rel):
         raise ValueError("plan paths must be relative")
-    root = os.path.realpath(os.path.abspath(root))
+    root = os.path.abspath(root)
     path = os.path.abspath(os.path.join(root, rel))
-    if os.path.commonpath([root, os.path.realpath(path)]) != root:
+    resolved_root = os.path.realpath(root)
+    if os.path.commonpath([resolved_root, os.path.realpath(path)]) != resolved_root:
         raise ValueError("plan path leaves its media root: %s" % rel)
     return path
 

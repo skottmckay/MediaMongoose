@@ -1939,11 +1939,11 @@ class RotateTests(unittest.TestCase):
 
 def write_clip(path, codec, seconds=6, key_every=None):
     """A video with sound, dated as a phone dates it, with a key frame every `key_every` seconds (by default
-    only at the start)."""
+    only at the start). No B-frames, so copy boundaries do not depend on encoder reordering."""
     extra = ["-x265-params", "log-level=error:scenecut=0"] if codec == "libx265" else ["-sc_threshold", "0"]
     subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=%d:size=64x64:rate=10" % seconds,
                     "-f", "lavfi", "-i", "sine=duration=%d" % seconds, "-c:v", codec, *extra, "-pix_fmt", "yuv420p",
-                    "-g", str((key_every or seconds + 1) * 10), "-c:a", "aac",
+                    "-g", str((key_every or seconds + 1) * 10), "-bf", "0", "-c:a", "aac",
                     "-metadata", "creation_time=2020-05-06T07:08:09Z", path],
                    check=True, capture_output=True)
 
