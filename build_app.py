@@ -247,10 +247,11 @@ def archive_app(application, archive, target):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dist-dir", type=Path, required=True,
-                        help="Native output path for the app, ZIP, checksum and dependency inventory.")
-    parser.add_argument("--work-dir", type=Path, required=True,
-                        help="Empty native work path; existing nonempty work directories are refused.")
+    parser.add_argument("--dist-dir", type=Path,
+                        help="Output path for the app, ZIP, checksum and dependency inventory "
+                             "(default: package/<native-target> in the checkout).")
+    parser.add_argument("--work-dir", type=Path,
+                        help="Empty work path (default: build/<native-target> in the checkout).")
     args = parser.parse_args(argv)
     try:
         target = native_target()
@@ -259,7 +260,8 @@ def main(argv=None):
                              "source execution supports other versions.")
         version = launcher_version()
         check_dependencies()
-        dist, work = args.dist_dir.resolve(), args.work_dir.resolve()
+        dist = (args.dist_dir if args.dist_dir is not None else ROOT / "package" / target).resolve()
+        work = (args.work_dir if args.work_dir is not None else ROOT / "build" / target).resolve()
         if any(path == ROOT or ROOT.is_relative_to(path) for path in (dist, work)):
             raise ValueError("Build paths cannot be the checkout root or its ancestors.")
         if dist.is_relative_to(work) or work.is_relative_to(dist):
@@ -270,7 +272,7 @@ def main(argv=None):
         application = dist / (NAME + ".app" if target == "macos-arm64" else NAME)
         archive = dist / (stem + ".zip")
         inventory = dist / (stem + ".dependencies.json")
-        outputs = (dist / NAME, application, archive, archive.with_suffix(".zip.sha256"), inventory)
+        outputs = (application, archive, archive.with_suffix(".zip.sha256"), inventory)
         if any(path.exists() for path in outputs):
             raise ValueError("An output already exists; choose a fresh --dist-dir.")
         work.mkdir(parents=True, exist_ok=True)
@@ -279,13 +281,16 @@ def main(argv=None):
         source_inventory = dependency_notices(notices, version, target)
         spec = work / f"{NAME}.spec"
         spec.write_text(spec_text(notices, version, target, tkinter_resources(work)), encoding="utf-8")
+        staging = work / "staging"
         subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm",
-                        "--distpath", str(dist), "--workpath", str(work / "pyinstaller"),
+                        "--distpath", str(staging), "--workpath", str(work / "pyinstaller"),
                         str(spec)], cwd=ROOT, check=True)
-        executable = (application / "Contents" / "MacOS" / NAME if target == "macos-arm64"
-                      else application / f"{NAME}.exe")
+        staged_app = staging / application.name
+        executable = (staged_app / "Contents" / "MacOS" / NAME if target == "macos-arm64"
+                      else staged_app / f"{NAME}.exe")
         if not executable.is_file():
             raise ValueError(f"PyInstaller did not produce the expected executable: {executable}")
+        shutil.move(staged_app, application)
         shutil.copyfile(source_inventory, inventory)
         checksum = archive_app(application, archive, target)
     except (OSError, ValueError, ImportError, importlib.metadata.PackageNotFoundError,

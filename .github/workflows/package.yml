@@ -21,6 +21,9 @@ jobs:
             architecture: arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    env:
+      BUILD_DIR: build/${{ matrix.target }}
+      PACKAGE_DIR: package/${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -35,13 +38,14 @@ jobs:
       - name: Check dependency compatibility
         run: python -m pip check
       - name: Build native directory package and ZIP
-        run: python build_app.py --dist-dir dist --work-dir build
+        run: python build_app.py
       - name: Smoke test frozen Windows executable
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $report = Join-Path $PWD 'dist\smoke-report.json'
-          $executable = Join-Path $PWD 'dist\MediaMongoose\MediaMongoose.exe'
+          $dist = Join-Path $PWD $env:PACKAGE_DIR
+          $report = Join-Path (Join-Path $PWD $env:BUILD_DIR) 'smoke-report.json'
+          $executable = Join-Path $dist 'MediaMongoose\MediaMongoose.exe'
           # A windowed executable must be waited on explicitly, not invoked like a console command.
           $process = Start-Process -FilePath $executable -ArgumentList @('--smoke-test', "`"$report`"") -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "Frozen smoke test exited $($process.ExitCode)" }
@@ -52,8 +56,9 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          report="$GITHUB_WORKSPACE/dist/smoke-report.json"
-          "$GITHUB_WORKSPACE/dist/MediaMongoose.app/Contents/MacOS/MediaMongoose" --smoke-test "$report"
+          dist="$GITHUB_WORKSPACE/$PACKAGE_DIR"
+          report="$GITHUB_WORKSPACE/$BUILD_DIR/smoke-report.json"
+          "$dist/MediaMongoose.app/Contents/MacOS/MediaMongoose" --smoke-test "$report"
           python -c 'import json, sys; report = json.load(open(sys.argv[1], encoding="utf-8")); assert report.get("success") is True and report.get("frozen") is True, report' "$report"
       - name: Upload unsigned local-preview artifacts
         uses: actions/upload-artifact@v4
@@ -61,14 +66,14 @@ jobs:
           name: MediaMongoose-${{ matrix.target }}-unsigned
           if-no-files-found: error
           path: |
-            dist/*.zip
-            dist/*.sha256
-            dist/*.dependencies.json
-            dist/smoke-report.json
+            ${{ env.PACKAGE_DIR }}/*.zip
+            ${{ env.PACKAGE_DIR }}/*.sha256
+            ${{ env.PACKAGE_DIR }}/*.dependencies.json
+            ${{ env.BUILD_DIR }}/smoke-report.json
       - name: Upload smoke diagnostics after failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: MediaMongoose-${{ matrix.target }}-smoke-failure
           if-no-files-found: ignore
-          path: dist/smoke-report.json
+          path: ${{ env.BUILD_DIR }}/smoke-report.json

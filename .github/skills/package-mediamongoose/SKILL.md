@@ -34,14 +34,16 @@ third-party notices that a basic `pyinstaller launcher.py` invocation will miss.
    If missing, report the prerequisite; obtain approval before installing system software.
 4. Choose a writable, non-synced scratch parent, such as `D:\temp` on Windows;
    on a new machine agree on a suitable local path instead of assuming that drive exists.
-   Use fresh paths for the venv, work, distribution and smoke report. Never build inside a real library.
+   Use fresh paths for the venv, work and smoke report. Never build inside a real library.
 5. Install only the committed build requirements into a new isolated venv. Do not use the global
    environment, automatically upgrade dependencies, remove constraints or install a frontend toolchain.
    If a pinned native wheel is unavailable, report the exact failure rather than guessing new pins.
 6. FFmpeg/ffprobe and Hugin remain **external**. Do not bundle, download or install them for packaging.
    The frozen smoke test does not require either program.
-7. Leave previous deliverables intact. The builder refuses existing outputs/nonempty work directories;
-   choose fresh paths instead of broadly deleting directories to make a build succeed.
+7. Leave previous deliverables intact. The builder defaults to `build/<target>` for intermediates
+   and `package/<target>` for final deliverables (`windows-x64` or `macos-arm64`). Git ignores both.
+   Use `--work-dir` and `--dist-dir` for fresh paths when previous builds exist or the checkout is
+   synced. The work directory must be new or empty.
 
 ## Windows example
 
@@ -56,8 +58,8 @@ New-Item -ItemType Directory -Path $run | Out-Null
 $env:TEMP = $run
 $env:TMP = $run
 $venv = Join-Path $run 'venv'
-$dist = Join-Path $run 'dist'
-$work = Join-Path $run 'work'
+$dist = Join-Path $PWD 'package\windows-x64'
+$work = Join-Path $PWD 'build\windows-x64'
 py -3.13 -m venv $venv
 if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed' }
 $python = Join-Path $venv 'Scripts\python.exe'
@@ -67,14 +69,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Native Python/Tcl prerequisites failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Pinned dependency installation failed' }
 & $python -m pip check
 if ($LASTEXITCODE -ne 0) { throw 'Dependency compatibility check failed' }
-& $python .\build_app.py --dist-dir $dist --work-dir $work
+& $python .\build_app.py
 if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
 ```
 
 Test the **frozen executable**, not the source launcher:
 
 ```powershell
-$report = Join-Path $dist 'smoke-report.json'
+$report = Join-Path $work 'smoke-report.json'
 $exe = Join-Path $dist 'MediaMongoose\MediaMongoose.exe'
 $process = Start-Process -FilePath $exe -ArgumentList @('--smoke-test', "`"$report`"") -PassThru
 if (-not $process.WaitForExit(120000)) {
@@ -104,13 +106,13 @@ run=$(mktemp -d "$scratch/mediamongoose-build.XXXXXX")
 export TMPDIR="$run"
 python3.13 -m venv "$run/venv"
 python="$run/venv/bin/python"
-dist="$run/dist"
-work="$run/work"
+dist="$PWD/package/macos-arm64"
+work="$PWD/build/macos-arm64"
 "$python" -c 'import build_app, tkinter; assert build_app.native_target() == "macos-arm64"; print(tkinter.Tcl().eval("info patchlevel"))'
 "$python" -m pip install --only-binary=:all: -r requirements-build.txt
 "$python" -m pip check
-"$python" build_app.py --dist-dir "$dist" --work-dir "$work"
-report="$dist/smoke-report.json"
+"$python" build_app.py
+report="$work/smoke-report.json"
 "$dist/MediaMongoose.app/Contents/MacOS/MediaMongoose" --smoke-test "$report"
 "$python" -c 'import json, sys; data = json.load(open(sys.argv[1], encoding="utf-8")); assert data.get("success") is True and data.get("frozen") is True, data' "$report"
 ```

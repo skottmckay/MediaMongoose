@@ -347,13 +347,16 @@ CPython 3.13 or 3.14 plus Tcl/Tk, in a dedicated environment:
 python -m venv "D:\temp\MediaMongoose-build-env"
 & "D:\temp\MediaMongoose-build-env\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements-build.txt
 & "D:\temp\MediaMongoose-build-env\Scripts\python.exe" -m pip check
-& "D:\temp\MediaMongoose-build-env\Scripts\python.exe" build_app.py `
-  --dist-dir "D:\temp\MediaMongoose-release" --work-dir "D:\temp\MediaMongoose-build"
+& "D:\temp\MediaMongoose-build-env\Scripts\python.exe" build_app.py
 ```
 
 Examples assume an agreed non-synced scratch path; use native equivalents on macOS. Requirements and
 [constraints](constraints-build.txt) are pinned. The builder refuses mismatched versions, wrong
 architecture, nonempty work directories and existing outputs. Use new paths, not broad deletion.
+Build intermediates and smoke reports go under `build/<target>`; final deliverables go under
+`package/<target>`. The target is `windows-x64` or `macos-arm64`, and both trees are ignored
+by Git. Use `--work-dir PATH` and `--dist-dir PATH` to select other locations, for example
+to preserve a previous build or keep artifacts outside a synced checkout.
 Do not manually assemble a basic PyInstaller command: native HEIF libraries, geocoding data/dynamic
 SciPy imports, Tcl/Tk ZIP resources, browser assets, `logo.png` and helper imports need collection.
 
@@ -364,8 +367,9 @@ its native Tcl/Tk version for repeatable release inputs. Do not claim byte-ident
 Run the **frozen executable** against a new absolute report path:
 
 ```powershell
-$report = "D:\temp\MediaMongoose-release\smoke-report.json"
-$exe = "D:\temp\MediaMongoose-release\MediaMongoose\MediaMongoose.exe"
+$dist = Join-Path $PWD 'package\windows-x64'
+$report = Join-Path $PWD 'build\windows-x64\smoke-report.json'
+$exe = Join-Path $dist 'MediaMongoose\MediaMongoose.exe'
 $process = Start-Process $exe -ArgumentList @("--smoke-test", "`"$report`"") -PassThru -Wait
 $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
 if ($process.ExitCode -ne 0 -or $result.success -ne $true -or $result.frozen -ne $true) {
@@ -373,7 +377,7 @@ if ($process.ExitCode -ne 0 -or $result.success -ne $true -or $result.frozen -ne
 }
 ```
 
-On macOS use `MediaMongoose.app/Contents/MacOS/MediaMongoose --smoke-test <absolute report path>`.
+On macOS use `package/macos-arm64/MediaMongoose.app/Contents/MacOS/MediaMongoose --smoke-test <absolute report path>`.
 The isolated frozen check starts and closes the native Tcl/Tk splash and covers single-instance
 activation, simultaneous viewers, the setup endpoint/assets, logo, HEIF, offline geocoding and
 complete shutdown of both viewers. It never opens the real config/library. Also verify the actual ZIP
