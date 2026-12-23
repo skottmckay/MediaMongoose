@@ -11,6 +11,7 @@ import import_metadata
 import library
 
 OS_FILES = {".DS_Store", "desktop.ini"}
+MANAGED_STEM = re.compile(r"(\d{8}-\d{6})\.([^.]+)")
 
 
 def inspect(directory, app_dir, temp_dir, create=False):
@@ -50,10 +51,12 @@ def inspect(directory, app_dir, temp_dir, create=False):
                 raise ValueError("Linked entries are not supported inside a managed library: %s" % item)
         return [item for item in found if item.name not in OS_FILES and not item.name.startswith("._")]
 
-    def read_object(path):
-        if not library.is_local(str(path)):
-            raise ValueError("Download this metadata file before using the library: %s. "
-                             "Original photos and videos need not be downloaded." % path)
+    def read_object(path, optional=False):
+        # Like the viewer, never download media metadata where reading could hydrate it (macOS);
+        # validate its managed name instead. Collections are always read, as the viewer does.
+        if optional and not library.can_read_sidecar(str(path)):
+            remember(path)
+            return None
         content = path.read_bytes()
         snapshot.append([str(path.relative_to(root)), hashlib.sha256(content).hexdigest()])
         try:
@@ -64,12 +67,23 @@ def inspect(directory, app_dir, temp_dir, create=False):
             raise ValueError("Metadata must be an object: %s" % path)
         return value
 
+    def identity_from_name(path, year, month):
+        match = MANAGED_STEM.fullmatch(path.stem)
+        try:
+            identity = import_metadata.media_id(match.group(2)) if match else None
+            stamp = dt.datetime.strptime(match.group(1), "%Y%m%d-%H%M%S") if match else None
+        except ValueError:
+            identity = stamp = None
+        if identity is None or stamp.strftime("%Y/%m") != "%s/%s" % (year.name, month.name):
+            mixed(path, "expected a timestamped media filename containing its ID in its year/month folder")
+        return identity
+
     def mixed(path, reason):
         raise ValueError("%s: %s. Choose a new empty library folder and import this folder instead, "
                          "or use --folder to preview it." % (path, reason))
 
     children = entries(root) if exists else []
-    media_count, collection_count, missing = 0, 0, 0
+    media_count, collection_count, missing, unread = 0, 0, 0, 0
     ids, collection_ids = set(), set()
     if children:
         if {p.name for p in children} != {"Media", "Collections"} or not all(p.is_dir() for p in children):
@@ -88,7 +102,7 @@ def inspect(directory, app_dir, temp_dir, create=False):
                 if any(not p.is_file() for p in files):
                     mixed(month, "unexpected nested folder")
                 remaining_json = {p for p in files if p.suffix == ".json"}
-                archives = set()
+                archives, month_unread = set(), 0
                 for path in files:
                     if path.suffix == ".json":
                         continue
@@ -97,7 +111,17 @@ def inspect(directory, app_dir, temp_dir, create=False):
                     sidecar = path.with_suffix(".json")
                     if sidecar not in remaining_json:
                         mixed(path, "matching metadata is missing or ambiguous")
-                    data = read_object(sidecar)
+                    data = read_object(sidecar, optional=True)
+                    if data is None:
+                        identity = identity_from_name(path, year, month)
+                        if identity in ids:
+                            mixed(path, "duplicate media ID")
+                        ids.add(identity)
+                        remaining_json.remove(sidecar)
+                        remember(path)
+                        media_count += 1
+                        month_unread += 1
+                        continue
                     try:
                         identity = import_metadata.media_id(data.get("id"))
                         expected, _ = import_metadata.managed_paths(str(root), data.get("date_taken"),
@@ -124,8 +148,16 @@ def inspect(directory, app_dir, temp_dir, create=False):
                 for archive in archives:
                     if archive not in remaining_json:
                         mixed(archive, "referenced track archive is missing")
-                    read_object(archive)
+                    if read_object(archive, optional=True) is None:
+                        month_unread += 1
                     remaining_json.remove(archive)
+                if month_unread:
+                    # Unread metadata may reference track archives; accept the remaining JSON unread.
+                    for path in remaining_json:
+                        remember(path)
+                    month_unread += len(remaining_json)
+                    remaining_json.clear()
+                unread += month_unread
                 if remaining_json:
                     mixed(sorted(remaining_json)[0], "metadata has no matching media or archive reference")
         for path in entries(collections_dir):
@@ -146,4 +178,5 @@ def inspect(directory, app_dir, temp_dir, create=False):
             missing += sum(item not in ids for item in items)
     revision = hashlib.sha256(json.dumps([str(resolved), exists, snapshot], sort_keys=True).encode()).hexdigest()
     return {"root": str(root), "exists": exists, "empty": not children, "media_count": media_count,
-            "collection_count": collection_count, "missing_memberships": missing, "revision": revision}
+            "collection_count": collection_count, "missing_memberships": missing,
+            "unread_metadata": unread, "revision": revision}

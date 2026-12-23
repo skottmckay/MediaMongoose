@@ -297,7 +297,7 @@ Undo is process-local, with up to 50 batches; restarting loses it.
 | Area | Contract / remaining native checks |
 | --- | --- |
 | Local paths | Native absolute paths, spaces/Unicode, case-sensitive directories and literal backslashes on macOS must work. No global separator replacement or assumed owner drive layout. |
-| Cloud indexing | Never hydrate originals during scans/background warming. Windows can read online-only small JSON metadata; macOS requires known-local metadata unless explicitly opening media. |
+| Cloud indexing | Never hydrate originals during scans/background warming. Windows can read online-only small JSON metadata; macOS requires known-local metadata unless explicitly opening media. First-run validation follows the same rule and checks unread metadata by managed filename/folder. |
 | macOS locality | Foundation iCloud state, `SF_DATALESS` and provider xattrs fail closed when locality is unknown. Explicit open/export/deletion can request an original/paired metadata. |
 | Windows shell previews | Use shell thumbnails only for appropriate `RECALL_ON_DATA_ACCESS` placeholders. `RECALL_ON_OPEN` alone is not an online-only signal. |
 | Thumbnails | Browser requests reuse cache/safe shell previews, then may download originals; include offscreen prefetch in user warnings. Background callers do not download. |
@@ -352,11 +352,14 @@ python -m venv "D:\temp\MediaMongoose-build-env"
 
 Examples assume an agreed non-synced scratch path; use native equivalents on macOS. Requirements and
 [constraints](constraints-build.txt) are pinned. The builder refuses mismatched versions, wrong
-architecture, nonempty work directories and existing outputs. Use new paths, not broad deletion.
+architecture, and nonempty or existing custom work/output paths.
 Build intermediates and smoke reports go under `build/<target>`; final deliverables go under
 `package/<target>`. The target is `windows-x64` or `macos-arm64`, and both trees are ignored
-by Git. Use `--work-dir PATH` and `--dist-dir PATH` to select other locations, for example
+by Git. These default trees are builder-owned: each build clears `build/<target>` first and
+replaces all of `package/<target>` only after PyInstaller succeeds, so one package remains.
+Use `--work-dir PATH` and `--dist-dir PATH` to select other locations, for example
 to preserve a previous build or keep artifacts outside a synced checkout.
+Custom paths are never cleared: the work directory must be empty and outputs must not exist.
 Do not manually assemble a basic PyInstaller command: native HEIF libraries, geocoding data/dynamic
 SciPy imports, Tcl/Tk ZIP resources, browser assets, `logo.png` and helper imports need collection.
 

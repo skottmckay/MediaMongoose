@@ -40,10 +40,12 @@ third-party notices that a basic `pyinstaller launcher.py` invocation will miss.
    If a pinned native wheel is unavailable, report the exact failure rather than guessing new pins.
 6. FFmpeg/ffprobe and Hugin remain **external**. Do not bundle, download or install them for packaging.
    The frozen smoke test does not require either program.
-7. Leave previous deliverables intact. The builder defaults to `build/<target>` for intermediates
-   and `package/<target>` for final deliverables (`windows-x64` or `macos-arm64`). Git ignores both.
-   Use `--work-dir` and `--dist-dir` for fresh paths when previous builds exist or the checkout is
-   synced. The work directory must be new or empty.
+7. The builder defaults to `build/<target>` for intermediates and `package/<target>` for final
+   deliverables (`windows-x64` or `macos-arm64`). Git ignores both. These defaults are builder-owned:
+   a build clears `build/<target>` and, after PyInstaller succeeds, replaces all of `package/<target>`,
+   so only the latest package remains. Quit any app running from `package/<target>` first.
+   Use `--work-dir` and `--dist-dir` only to preserve a previous build or when the checkout is synced;
+   custom paths are never cleared, so the work directory must be new or empty.
 
 ## Windows example
 
@@ -123,7 +125,7 @@ uses native `ditto` for the release ZIP; do not substitute a generic recursive Z
 ## Verify the deliverable
 
 - Read the actual smoke report and require both `success: true` and `frozen: true`. It checks
-  native Tcl/Tk splash startup, isolated Standard/Preview startup and complete shutdown, the setup
+  native Tcl/Tk splash and setup dialog startup, isolated Standard/Preview startup and complete shutdown, the setup
   endpoint, single-instance activation, browser assets, logo rendering, HEIF thumbnails and offline
   reverse geocoding. It creates generated fixtures, never opens the default config/library, and
   cleans its fixture directories.
@@ -171,4 +173,4 @@ inventory and report together; optionally register the ZIP as an artifact.
 
 Clean only the explicitly known venv/work directories and scratch logs created for this build after
 all checks finish. Do not recursively delete the enclosing run directory if it contains the release.
-Do not remove the user's previous packages or any application/config/library/recovery data.
+Do not remove packages outside the default `package/<target>` tree or any application/config/library/recovery data.

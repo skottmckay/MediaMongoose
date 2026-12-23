@@ -249,9 +249,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist-dir", type=Path,
                         help="Output path for the app, ZIP, checksum and dependency inventory "
-                             "(default: package/<native-target> in the checkout).")
+                             "(default: package/<native-target> in the checkout, replaced by "
+                             "each successful build).")
     parser.add_argument("--work-dir", type=Path,
-                        help="Empty work path (default: build/<native-target> in the checkout).")
+                        help="Empty work path (default: build/<native-target> in the checkout, "
+                             "cleared at the start of each build).")
     args = parser.parse_args(argv)
     try:
         target = native_target()
@@ -260,12 +262,20 @@ def main(argv=None):
                              "source execution supports other versions.")
         version = launcher_version()
         check_dependencies()
+        # Only the default checkout-local trees are builder-owned and replaced on each build.
+        replace_dist = args.dist_dir is None
+        replace_work = args.work_dir is None
         dist = (args.dist_dir if args.dist_dir is not None else ROOT / "package" / target).resolve()
         work = (args.work_dir if args.work_dir is not None else ROOT / "build" / target).resolve()
         if any(path == ROOT or ROOT.is_relative_to(path) for path in (dist, work)):
             raise ValueError("Build paths cannot be the checkout root or its ancestors.")
         if dist.is_relative_to(work) or work.is_relative_to(dist):
             raise ValueError("--dist-dir and --work-dir must be separate, non-nested directories.")
+        for path, replace in ((work, replace_work), (dist, replace_dist)):
+            if replace and (path.is_symlink() or path.exists() and not path.is_dir()):
+                raise ValueError(f"Default build path is not a directory: {path}")
+        if replace_work and work.exists():
+            shutil.rmtree(work)
         if work.exists() and (not work.is_dir() or any(work.iterdir())):
             raise ValueError("--work-dir must be empty; choose a fresh directory.")
         stem = f"{NAME}-{version}-{target}-unsigned"
@@ -273,7 +283,7 @@ def main(argv=None):
         archive = dist / (stem + ".zip")
         inventory = dist / (stem + ".dependencies.json")
         outputs = (application, archive, archive.with_suffix(".zip.sha256"), inventory)
-        if any(path.exists() for path in outputs):
+        if not replace_dist and any(path.exists() for path in outputs):
             raise ValueError("An output already exists; choose a fresh --dist-dir.")
         work.mkdir(parents=True, exist_ok=True)
         dist.mkdir(parents=True, exist_ok=True)
@@ -290,6 +300,10 @@ def main(argv=None):
                       else staged_app / f"{NAME}.exe")
         if not executable.is_file():
             raise ValueError(f"PyInstaller did not produce the expected executable: {executable}")
+        if replace_dist:
+            # Replace the previous package only after PyInstaller has succeeded.
+            shutil.rmtree(dist)
+            dist.mkdir(parents=True)
         shutil.move(staged_app, application)
         shutil.copyfile(source_inventory, inventory)
         checksum = archive_app(application, archive, target)

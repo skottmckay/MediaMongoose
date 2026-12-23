@@ -80,7 +80,7 @@ class LibraryLayoutTests(unittest.TestCase):
             self.inspect()
         self.assertEqual(path.read_bytes(), b"synthetic media; validation must not open it")
 
-    def test_malformed_collections_and_cloud_only_metadata_fail_explicitly(self):
+    def test_malformed_collections_fail_explicitly(self):
         path = self.media()
         collection = self.root / "Collections" / "bad.json"
         for value in ([], {"id": "bad", "name": "Bad", "items": [None]}, {"id": "bad", "items": []}):
@@ -88,11 +88,44 @@ class LibraryLayoutTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.inspect()
         collection.unlink()
-        with mock.patch.object(library, "is_local", return_value=False), \
-                mock.patch.object(Path, "read_bytes", side_effect=AssertionError("downloaded metadata")):
-            with self.assertRaisesRegex(ValueError, "Download this metadata"):
-                self.inspect()
         self.assertTrue(path.is_file())
+
+    def test_online_only_media_metadata_is_validated_by_name_without_downloading(self):
+        path = self.media(extra_tracks_archive={"file": "tracks.json", "sha256": "historical"})
+        (path.parent / "tracks.json").write_text("{}", encoding="utf-8")
+        second = self.media("12345", "20170115-092837", date_taken="2017-01-15T09:28:37+09:00")
+        (self.root / "Collections" / "trip.json").write_text(
+            json.dumps({"id": "trip", "name": "Trip", "items": ["12345", "missing"]}), encoding="utf-8")
+        read_bytes = Path.read_bytes
+
+        def collections_only(candidate):
+            if "Collections" not in candidate.parts:
+                raise AssertionError("downloaded media metadata")
+            return read_bytes(candidate)
+
+        def inspect_online_only():
+            with mock.patch.object(library, "can_read_sidecar", return_value=False), \
+                    mock.patch.object(Path, "read_bytes", collections_only):
+                return self.inspect()
+
+        found = inspect_online_only()
+        self.assertEqual((found["media_count"], found["collection_count"], found["missing_memberships"],
+                          found["unread_metadata"]), (2, 1, 1, 3))
+        self.assertEqual(found["revision"], inspect_online_only()["revision"])
+
+        for name, folder in (("holiday.jpg", "01"), ("20170115-092838.NOT-AN-ID.jpg", "01"),
+                             ("20170215-092838.2222222222222222.jpg", "01"),
+                             ("20170115-092838.12345.jpg", "01")):
+            extra = self.root / "Media" / "2017" / folder / name
+            extra.write_bytes(b"media")
+            extra.with_suffix(".json").write_text("{}", encoding="utf-8")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "import this folder"):
+                inspect_online_only()
+            extra.unlink()
+            extra.with_suffix(".json").unlink()
+        second.with_suffix(".json").unlink()
+        with self.assertRaisesRegex(ValueError, "metadata is missing"):
+            inspect_online_only()
 
     def test_empty_new_and_overlapping_paths_are_checked_without_creation(self):
         self.assertTrue(self.inspect()["empty"])

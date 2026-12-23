@@ -52,6 +52,99 @@ class StartupSplash:
             self.window = None
 
 
+class LibraryDirectoryDialog:
+    # Not tkinter.simpledialog.Dialog: on macOS it calls a Tk 8-only window-style command removed in Tk 9.
+    def __init__(self, parent):
+        import tkinter as tk
+        from tkinter import ttk
+
+        self.result = None
+        self.window = window = tk.Toplevel(parent)
+        window.withdraw()
+        window.title("Set up your media library")
+        window.resizable(False, False)
+        window.transient(parent)
+        window.protocol("WM_DELETE_WINDOW", self.cancel)
+        frame = ttk.Frame(window, padding=16)
+        frame.grid(sticky="nsew")
+        ttk.Label(frame, text="Enter the full path to an empty folder or an existing MediaMongoose library.",
+                  wraplength=420).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.path = ttk.Entry(frame, width=50)
+        self.path.grid(row=1, column=0, sticky="ew")
+        ttk.Button(frame, text="Browse...", command=self.browse).grid(row=1, column=1, padx=(8, 0))
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=2, column=0, columnspan=2, sticky="e", pady=(16, 0))
+        ttk.Button(buttons, text="Cancel", command=self.cancel).pack(side="right")
+        ttk.Button(buttons, text="OK", command=self.ok, default="active").pack(side="right", padx=(0, 8))
+        window.bind("<Return>", lambda event: self.ok())
+        window.bind("<Escape>", lambda event: self.cancel())
+        window.update_idletasks()
+        x = parent.winfo_rootx() + max(0, (parent.winfo_width() - window.winfo_reqwidth()) // 2)
+        y = parent.winfo_rooty() + max(0, (parent.winfo_height() - window.winfo_reqheight()) // 3)
+        window.geometry("+%d+%d" % (x, y))
+        window.deiconify()
+        self.path.focus_set()
+
+    def browse(self):
+        from tkinter import filedialog
+
+        directory = filedialog.askdirectory(parent=self.window, title="Choose a library folder", mustexist=True)
+        if directory:
+            self.path.delete(0, "end")
+            self.path.insert(0, directory)
+
+    def ok(self):
+        from tkinter import messagebox
+
+        if not self.path.get().strip():
+            messagebox.showerror("Choose a library folder", "Enter a folder path or select Browse.",
+                                 parent=self.window)
+            return
+        self.result = self.path.get()
+        self.window.destroy()
+
+    def cancel(self):
+        self.result = None
+        self.window.destroy()
+
+    def show(self):
+        self.window.wait_visibility()
+        self.window.grab_set()
+        self.window.wait_window()
+        return self.result
+
+
+def choose_library_directory(parent):
+    return LibraryDirectoryDialog(parent).show()
+
+
+class InfoWindow:
+    def __init__(self, parent, tools, config_path, log_path):
+        import tkinter as tk
+        from tkinter import ttk
+
+        self.window = window = tk.Toplevel(parent)
+        window.title("MediaMongoose information")
+        window.resizable(False, False)
+        window.transient(parent)
+        window.bind("<Escape>", lambda event: window.destroy())
+        frame = ttk.Frame(window, padding=16)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="Optional tools", font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
+        ttk.Label(frame, textvariable=tools, wraplength=560).pack(anchor="w", pady=(4, 12))
+        ttk.Label(frame, text="Closing browser tabs leaves servers running. Stop here before changing libraries.",
+                  wraplength=560).pack(anchor="w", pady=(0, 12))
+        self.paths = {}
+        for label, value in (("Configuration", config_path), ("Diagnostics", log_path)):
+            ttk.Label(frame, text=label, font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
+            field = ttk.Entry(frame, width=72)
+            field.insert(0, str(value))
+            field.configure(state="readonly")  # selectable for copying, not editable
+            field.pack(anchor="w", fill="x", pady=(4, 12))
+            self.paths[label] = field
+        ttk.Button(frame, text="Close", command=window.destroy).pack(anchor="e")
+
+
 class LauncherWindow:
     def __init__(self, root, owner, config_path, log_path, *, open_browser=True):
         import tkinter as tk
@@ -96,7 +189,7 @@ class LauncherWindow:
                 start = ttk.Button(bar, text="Start library", command=self.start_standard)
                 start.pack(side="left")
                 start.focus_set()
-                ttk.Label(section, text="First run will ask for your library folder in the browser.",
+                ttk.Label(section, text="First run will ask you to choose an empty folder or an existing library.",
                           wraplength=590).pack(anchor="w", pady=(8, 0))
             else:
                 start = ttk.Button(bar, text="Choose folder...", command=lambda: self.start_preview(filedialog))
@@ -109,18 +202,21 @@ class LauncherWindow:
             stop.pack(side="left")
             self.controls[name] = {"start": start, "browse": browse, "stop": stop, "status": status, "details": details}
         self.dependencies = tk.StringVar(value="Checking optional video and panorama tools...")
-        ttk.Label(frame, textvariable=self.dependencies, wraplength=610).pack(anchor="w", pady=(0, 12))
-        ttk.Label(frame, text="Closing browser tabs leaves servers running. Stop here before changing libraries.",
-                  wraplength=610).pack(anchor="w")
-        ttk.Label(frame, text="Configuration: " + config_path, wraplength=610).pack(anchor="w", pady=(8, 0))
+        self.config_path, self.log_path, self.info = config_path, str(log_path), None
         footer = ttk.Frame(frame)
-        footer.pack(fill="x", pady=(12, 0))
+        footer.pack(fill="x")
         ttk.Button(footer, text="Quit", command=self.quit).pack(side="right")
-        ttk.Button(footer, text="Refresh tool check", command=self.check_tools).pack(side="left")
-        ttk.Label(frame, text="Diagnostics: " + str(log_path), wraplength=610).pack(anchor="w", pady=(10, 0))
+        ttk.Button(footer, text="Info", command=self.show_info).pack(side="left")
         self.check_tools()
         root.bind("<Return>", lambda event: self.start_standard() if not self.quitting else None)
         self.tick()
+
+    def show_info(self):
+        if self.info is not None and self.info.window.winfo_exists():
+            self.info.window.deiconify()
+            self.info.window.lift()
+            return
+        self.info = InfoWindow(self.root, self.dependencies, self.config_path, self.log_path)
 
     def check_tools(self):
         from launcher_runtime import dependency_status
@@ -133,8 +229,19 @@ class LauncherWindow:
         threading.Thread(target=check, name="tool-discovery", daemon=True).start()
 
     def start_standard(self):
-        if not self.quitting:
-            self._start("standard")
+        service = self.services["standard"]
+        if self.quitting or service.snapshot()["state"] not in ("stopped", "error"):
+            return
+        directory = None
+        try:
+            os.lstat(service.config_path)
+        except FileNotFoundError:
+            directory = choose_library_directory(self.root)
+            if not directory or self.quitting:
+                return
+        except OSError:
+            pass  # Let startup report existing configuration problems through recovery.
+        self._start("standard", default_directory=directory)
 
     def start_preview(self, dialog):
         if self.quitting:
@@ -143,9 +250,9 @@ class LauncherWindow:
         if folder:
             self._start("preview", folder)
 
-    def _start(self, mode, folder=None):
+    def _start(self, mode, folder=None, *, default_directory=None):
         try:
-            self.services[mode].start(folder)
+            self.services[mode].start(folder, default_directory=default_directory)
             self.opened.pop(mode, None)
             self.errors.pop(mode, None)
         except (OSError, ValueError, RuntimeError) as error:
@@ -176,11 +283,12 @@ class LauncherWindow:
     def quit(self):
         if self.quitting:
             return
-        running = any(s.snapshot()["state"] not in ("stopped", "error") or s.httpd is not None
+        running = sum(s.snapshot()["state"] not in ("stopped", "error") or s.httpd is not None
                       for s in self.services.values())
         if running and not self.messagebox.askokcancel(
-                "Stop viewers and quit?",
-                "Both viewers will stop. Active imports finish the current safe step and can be resumed "
+                "Stop viewer and quit?" if running == 1 else "Stop viewers and quit?",
+                ("The viewer will stop." if running == 1 else "Both viewers will stop.")
+                + " Active imports finish the current safe step and can be resumed "
                 "next time. This can take time for large files or conversions. Deletion Undo history will be lost.",
                 parent=self.root):
             return
@@ -242,10 +350,12 @@ def _check_native_splash():
         try:
             root.withdraw()
             StartupSplash(root).close()
+            LibraryDirectoryDialog(root).cancel()
+            InfoWindow(root, tk.StringVar(master=root, value="tools"), "config.json", "launcher.log").window.destroy()
         finally:
             root.destroy()
     except tk.TclError as error:
-        raise RuntimeError(f"Native Tcl/Tk splash startup failed: {error}") from error
+        raise RuntimeError(f"Native Tcl/Tk splash/setup dialog startup failed: {error}") from error
 
 
 def _stop_smoke_viewer(service):
@@ -283,7 +393,7 @@ def smoke_test(report_path):
         report["checks"].append("splash and launcher artwork")
         if report["frozen"]:
             _check_native_splash()
-            report["checks"].append("native Tcl/Tk splash startup")
+            report["checks"].append("native Tcl/Tk splash and setup dialog")
         with tempfile.TemporaryDirectory(prefix="mediamongoose-bundle-check-") as temporary, ExitStack() as cleanup:
             base = Path(temporary)
             owner, second = SingleInstance(base / "owner"), SingleInstance(base / "owner")

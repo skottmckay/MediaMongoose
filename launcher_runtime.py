@@ -152,7 +152,7 @@ class ViewerProcess:
         with self.lock:
             return {"state": self.state, "error": self.error, "url": self.url, "folder": self.folder}
 
-    def start(self, folder=None, port=None):
+    def start(self, folder=None, port=None, *, default_directory=None):
         with self.lock:
             if self.state not in ("stopped", "error"):
                 return False
@@ -164,11 +164,12 @@ class ViewerProcess:
                 raise ValueError("Choose a folder to preview.")
             self.state, self.error, self.url = "starting", "", ""
             self.folder = os.path.abspath(folder) if folder else ""
-            self.worker = threading.Thread(target=self._start, args=(port,), name=self.mode + "-startup", daemon=True)
+            self.worker = threading.Thread(target=self._start, args=(port, default_directory),
+                                           name=self.mode + "-startup", daemon=True)
             self.worker.start()
             return True
 
-    def _start(self, port):
+    def _start(self, port, default_directory):
         httpd = serving = None
         try:
             if self.mode == "preview":
@@ -176,7 +177,7 @@ class ViewerProcess:
                 # The launcher owns one Preview server. Port zero avoids adopting a terminal viewer.
                 httpd = server.make_server(cfg, port=0 if port is None else port)
             else:
-                cfg, error = server.standard_configuration(self.config_path)
+                cfg, error = server.standard_configuration(self.config_path, default_directory)
                 if cfg is None:
                     httpd = server.make_setup_server(self.config_path, port=port, error=error)
                 else:

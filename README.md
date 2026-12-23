@@ -14,7 +14,8 @@ still required.
 
 Open the MediaMongoose launcher:
 
-- **Start library** opens your managed library in the browser. First run asks for its location.
+- **Start library** opens your managed library in the browser. On first run, enter its path or use
+  **Browse...** to choose a folder.
 - **Choose folder...** opens an arbitrary folder in Preview.
 - **Open browser** reopens either running viewer.
 - **Stop** stops that viewer; **Quit** stops both after confirmation when needed.
@@ -174,7 +175,7 @@ playback copies can be regenerated, but collections and recovery records are not
   are JPEG, PNG, GIF, HEIC, MOV, MP4, M4V and AVI; RAW/WebP are not directly indexed.
 - **Library unavailable or configuration error:** reconnect/correct it and select Retry. Do not
   overwrite settings or initialize an unintended empty library to bypass the error.
-- **Video/panorama unavailable:** check the launcher tool status and follow
+- **Video/panorama unavailable:** check the tool status under the launcher's **Info** and follow
   [dependency installation](INSTALL.md#dependencies), then restart MediaMongoose.
 - **Video stays blank:** the app retries HEVC playback with an H.264 copy; restarting the browser can
   clear a stuck decoder. FFmpeg is still required.
@@ -183,7 +184,8 @@ playback copies can be regenerated, but collections and recovery records are not
 - **Another instance/port conflict:** use the existing launcher or stop only your own server. The
   launcher never kills or adopts an unrelated process.
 
-Diagnostics are under the configuration directory's `logs` folder; source terminal runs also print
+The launcher's **Info** shows the configuration and diagnostics paths. Diagnostics are under the
+configuration directory's `logs` folder; source terminal runs also print
 errors. See [settings and data locations](INSTALL.md#settings-and-data-locations) and
 [developer documentation](DEVELOPER.md) for technical diagnostics. MediaMongoose is a local app,
 not a hosted multi-user service; do not expose its server through port forwarding.

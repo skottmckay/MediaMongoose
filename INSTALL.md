@@ -163,10 +163,13 @@ folder viewer or try later ports. The desktop launcher owns its servers and uses
 ## First-run library setup
 
 1. Select **Start library** in the launcher.
-2. Enter an absolute library-root path. Choose an empty root, create a new empty root with the
-   checkbox (its parent must exist), or select an already conforming managed library.
-3. Select **Check folder**. This does not write or reorganize media.
-4. Review the result and select **Use this library** to create settings and start viewing.
+2. Type or paste the full path to an empty folder or an existing MediaMongoose library, or select
+   **Browse...** to use the native folder picker. Use Finder or File Explorer to create a folder first.
+3. Select **OK**. MediaMongoose validates the folder before saving settings and opening
+   the library in your browser.
+
+If running the server from a terminal without the launcher, enter the full path to an existing
+folder in browser setup and select **Use this library**. Validation is automatic.
 
 An empty root receives `Media` and `Collections` children. Existing libraries must already have the
 managed year/month organization, timestamp-and-ID filenames and matching metadata. Unstructured
@@ -175,7 +178,9 @@ folders belong in Preview, or should be copied in with Import after initializing
 Cancel leaves settings/media unchanged. Confirmation revalidates the folder; initialization may
 finish even if the browser closes after confirmation. A config created by another launch is not
 overwritten. Existing malformed settings or missing library folders open recovery, not first-run reset.
-Validation requires already-local metadata, but never downloads original photos/videos.
+Validation never downloads original photos/videos. Online-only photo/video metadata is checked by
+its managed filename and folder instead of being downloaded on macOS; Windows may read small online-only
+metadata files, as the viewer does. Collection files are always read.
 
 ## Settings and data locations
 

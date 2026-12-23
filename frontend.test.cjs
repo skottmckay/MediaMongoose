@@ -254,28 +254,21 @@ test('Preview boot hides editing and collection controls and shortcuts cannot in
   assert.equal(h.state.mode, 'grid');
 });
 
-test('first-run setup validates without changes, supports cancellation, and confirms once before normal boot', async () => {
+test('first-run setup cancels without changes and validates once on confirmation', async () => {
   const startup = {state: 'setup', setup_token: 'session-token', config_path: 'D:\\app\\config.json'};
   const h = await browser({boot: true, startup});
   assert.match(h.get('loading-text').textContent, /Set up your media library/);
   assert.equal(h.state.capabilities, null);
   h.get('setup-root').value = 'D:\\New library';
-  h.get('setup-create').checked = true;
-  assert.equal(button(h.get('loading-text'), 'Use this library').disabled, true);
-  const checked = {root: 'D:\\New library', empty: true, exists: false,
-    media_count: 0, collection_count: 0, revision: 'checked'};
+  const checked = {root: 'D:\\New library', revision: 'checked'};
   h.route('POST', '/api/setup/validate', () => checked);
-  await button(h.get('loading-text'), 'Check folder').fire('click');
-  assert.equal(h.calls.filter(c => c.method === 'POST').length, 1);
-  assert.equal(button(h.get('loading-text'), 'Use this library').disabled, false);
-  assert.match(h.get('setup-summary').textContent, /No photos or videos will be moved/);
   await button(h.get('loading-text'), 'Cancel').fire('click');
   assert.match(h.get('loading-text').textContent, /No changes were made/);
-  assert.equal(h.calls.filter(c => c.url === '/api/setup').length, 0);
+  assert.equal(h.calls.filter(c => c.method === 'POST').length, 0);
   await button(h.get('loading-text'), 'Resume setup').fire('click');
   assert.equal(h.get('setup-root').value, 'D:\\New library');
-  assert.equal(button(h.get('loading-text'), 'Use this library').disabled, true);
-  await button(h.get('loading-text'), 'Check folder').fire('click');
+  assert.equal(h.get('setup-create'), undefined);
+  assert.doesNotMatch(h.get('loading-text').textContent, /Check folder/);
   const saving = deferred();
   h.route('POST', '/api/setup', () => saving.promise);
   const confirm = button(h.get('loading-text'), 'Use this library');
@@ -286,9 +279,12 @@ test('first-run setup validates without changes, supports cancellation, and conf
   }
   const submit = confirm.fire('click');
   await confirm.fire('click');
+  await nextTurn();
+  assert.deepEqual(h.calls.filter(c => c.method === 'POST').map(c => c.url),
+    ['/api/setup/validate', '/api/setup']);
   assert.equal(h.calls.filter(c => c.url === '/api/setup').length, 1);
   assert.deepEqual(h.calls.find(c => c.url === '/api/setup').body,
-    {root: checked.root, create: true, revision: 'checked', token: 'session-token'});
+    {root: checked.root, revision: 'checked', token: 'session-token'});
   h.route('GET', '/api/status', () => ({state: 'ready', capabilities: capabilities(false)}));
   saving.resolve({started: true});
   await submit;
@@ -297,20 +293,23 @@ test('first-run setup validates without changes, supports cancellation, and conf
   assert.equal(h.state.capabilities.edit_metadata, true);
 });
 
-test('setup validation errors remain actionable and edits invalidate the checked destination', async () => {
+test('setup rejects an invalid folder without confirming it and validates a corrected path', async () => {
   const h = await browser({boot: true, startup: {state: 'setup', setup_token: 'token'}});
   h.get('setup-root').value = 'D:\\Mixed';
+  await h.get('setup-root').fire('input');
   h.route('POST', '/api/setup/validate', () => { throw new Error('Choose an empty library and import this folder.'); });
-  await button(h.get('loading-text'), 'Check folder').fire('click');
+  await button(h.get('loading-text'), 'Use this library').fire('click');
   assert.match(h.get('setup-error').textContent, /import this folder/);
   assert.equal(h.get('setup-root').disabled, false);
-  assert.equal(button(h.get('loading-text'), 'Use this library').disabled, true);
-  h.route('POST', '/api/setup/validate', () => ({root: 'D:\\Mixed', revision: 'r', empty: true}));
-  await button(h.get('loading-text'), 'Check folder').fire('click');
+  assert.equal(h.calls.filter(c => c.url === '/api/setup').length, 0);
   h.get('setup-root').value = 'D:\\Other';
   await h.get('setup-root').fire('input');
-  assert.equal(button(h.get('loading-text'), 'Use this library').disabled, true);
-  assert.equal(h.calls.filter(c => c.url === '/api/setup').length, 0);
+  h.route('POST', '/api/setup/validate', () => ({root: 'D:\\Other', revision: 'r'}));
+  h.route('POST', '/api/setup', () => ({started: true}));
+  h.route('GET', '/api/status', () => ({state: 'ready', capabilities: capabilities(false)}));
+  await button(h.get('loading-text'), 'Use this library').fire('click');
+  assert.equal(h.calls.filter(c => c.url === '/api/setup/validate').at(-1).body.root, 'D:\\Other');
+  assert.equal(h.calls.find(c => c.url === '/api/setup').body.root, 'D:\\Other');
 });
 
 test('existing configuration problems show recovery instead of first-run reset', async () => {

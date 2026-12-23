@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -81,6 +83,31 @@ class LauncherOwnershipTests(unittest.TestCase):
         self.assertIsNotNone(self.owner.file)
 
 
+class LauncherWindowTests(unittest.TestCase):
+    def test_quit_confirmation_counts_only_active_viewers(self):
+        for count, wording in enumerate((None, "The viewer will stop.", "Both viewers will stop.")):
+            with self.subTest(count=count):
+                window = launcher.LauncherWindow.__new__(launcher.LauncherWindow)
+                window.root = mock.sentinel.root
+                window.quitting = False
+                window.messagebox = mock.Mock()
+                window.services = {}
+                for index, name in enumerate(("standard", "preview")):
+                    service = mock.Mock(httpd=None)
+                    service.snapshot.return_value = {"state": "running" if index < count else "stopped"}
+                    window.services[name] = service
+                window.quit()
+                prompt = window.messagebox.askokcancel
+                if wording:
+                    prompt.assert_called_once()
+                    self.assertTrue(prompt.call_args.args[1].startswith(wording))
+                else:
+                    prompt.assert_not_called()
+                self.assertTrue(window.quitting)
+                for service in window.services.values():
+                    service.stop.assert_called_once_with()
+
+
 class LauncherRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -106,6 +133,74 @@ class LauncherRuntimeTests(unittest.TestCase):
         root = self.base / "library"
         root.mkdir()
         return config.load(str(self.path), str(root))
+
+    def test_first_start_uses_native_selection_and_leaves_cancelled_setup_untouched(self):
+        window = launcher.LauncherWindow.__new__(launcher.LauncherWindow)
+        window.quitting = False
+        window.root = mock.sentinel.root
+        window.services = {"standard": self.standard}
+        window.opened, window.errors = {}, {}
+        with mock.patch.object(launcher, "choose_library_directory", return_value=None):
+            window.start_standard()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.standard.snapshot()["state"], "stopped")
+
+        mixed = self.folder()
+        empty = self.base / "New library"
+        empty.mkdir()
+        start = self.standard.start
+        with (mock.patch.object(self.standard, "start",
+                                side_effect=lambda folder, **kwargs: start(folder, port=0, **kwargs)),
+              mock.patch.object(launcher, "choose_library_directory", side_effect=[str(mixed), str(empty)])):
+            window.start_standard()
+            self.assertIn("import this folder", wait(self.standard, "error")["error"])
+            self.assertFalse(self.path.exists())
+            self.standard.worker.join(5)
+            window.start_standard()
+            wait(self.standard, "running")
+        self.assertEqual(config.load(str(self.path)).root, str(empty))
+        self.assertEqual({entry.name for entry in empty.iterdir()}, {"Media", "Collections"})
+
+    def test_library_directory_dialog_builds_with_native_tk_and_returns_entered_or_browsed_path(self):
+        import tkinter
+        from tkinter import filedialog, messagebox
+        root = tkinter.Tk()
+        root.withdraw()
+        try:
+            dialog = launcher.LibraryDirectoryDialog(root)
+            with mock.patch.object(messagebox, "showerror") as error:
+                dialog.ok()
+            error.assert_called_once()
+            self.assertTrue(dialog.window.winfo_exists())
+            with mock.patch.object(filedialog, "askdirectory", return_value="/Volumes/Photos/My \\ library"):
+                dialog.browse()
+            dialog.ok()
+            self.assertEqual(dialog.result, "/Volumes/Photos/My \\ library")
+            self.assertFalse(dialog.window.winfo_exists())
+
+            dialog = launcher.LibraryDirectoryDialog(root)
+            dialog.path.insert(0, " typed path ")
+            dialog.cancel()
+            self.assertIsNone(dialog.result)
+        finally:
+            root.destroy()
+
+    def test_info_window_shows_live_tool_status_and_copyable_paths(self):
+        import tkinter
+        root = tkinter.Tk()
+        root.withdraw()
+        try:
+            tools = tkinter.StringVar(master=root, value="Checking...")
+            info = launcher.InfoWindow(root, tools, "/Config dir/config.json", "/Logs/launcher.log")
+            label = [w for w in info.window.winfo_children()[0].winfo_children()
+                     if str(w.cget("textvariable") if "textvariable" in w.keys() else "") == str(tools)]
+            tools.set("Video tools available: FFmpeg and ffprobe.")
+            self.assertEqual(label[0].cget("text"), "Video tools available: FFmpeg and ffprobe.")
+            self.assertEqual({name: field.get() for name, field in info.paths.items()},
+                             {"Configuration": "/Config dir/config.json", "Diagnostics": "/Logs/launcher.log"})
+            self.assertEqual(str(info.paths["Configuration"].cget("state")), "readonly")
+        finally:
+            root.destroy()
 
     def test_owned_standard_and_preview_run_together_and_stop_independently(self):
         source = self.folder()
@@ -334,6 +429,82 @@ class LauncherPackagingTests(unittest.TestCase):
             self.assertEqual((work / "_tcl_data" / "init.tcl").read_text(), "native script fixture")
             self.assertEqual((work / "_tk_data" / "tk.tcl").read_text(), "native script fixture")
 
+    def _fake_build(self, root, pyinstaller_ok=True):
+        def run(command, **kwargs):
+            if "PyInstaller" in command:
+                if not pyinstaller_ok:
+                    raise build_app.subprocess.CalledProcessError(1, command)
+                staged = Path(command[command.index("--distpath") + 1]) / "MediaMongoose.app"
+                (staged / "Contents" / "MacOS").mkdir(parents=True)
+                (staged / "Contents" / "MacOS" / "MediaMongoose").write_text("new")
+            return mock.Mock(returncode=0)
+
+        def notices(destination, version, target):
+            destination.mkdir(parents=True)
+            (destination / "inventory.json").write_text("{}")
+            return destination / "inventory.json"
+
+        def archive(application, archive_path, target):
+            archive_path.write_text("zip")
+            checksum = archive_path.with_suffix(".zip.sha256")
+            checksum.write_text("sum")
+            return checksum
+
+        return [mock.patch.object(build_app, "ROOT", root),
+                mock.patch.object(build_app, "native_target", return_value="macos-arm64"),
+                mock.patch.object(build_app, "launcher_version", return_value="9.9"),
+                mock.patch.object(build_app, "check_dependencies"),
+                mock.patch.object(build_app, "dependency_notices", side_effect=notices),
+                mock.patch.object(build_app, "tkinter_resources", return_value=[]),
+                mock.patch.object(build_app, "archive_app", side_effect=archive),
+                mock.patch.object(build_app.subprocess, "run", side_effect=run),
+                mock.patch.object(build_app.sys, "version_info", (3, 13, 0))]
+
+    def _run_build(self, root, argv=(), pyinstaller_ok=True):
+        with contextlib.ExitStack() as stack:
+            for patch in self._fake_build(root, pyinstaller_ok):
+                stack.enter_context(patch)
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            try:
+                return build_app.main(list(argv))
+            except SystemExit as exit_:
+                return exit_.code
+
+    def test_default_build_replaces_previous_package_only_after_success(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            package = root / "package" / "macos-arm64"
+            (package / "older" / "MediaMongoose.app").mkdir(parents=True)
+            (package / "MediaMongoose-0.1-macos-arm64-unsigned.zip").write_text("old")
+            (root / "build" / "macos-arm64" / "stale").mkdir(parents=True)
+
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(self._run_build(root, pyinstaller_ok=False), 1)
+            self.assertTrue((package / "older").is_dir())
+
+            self.assertEqual(self._run_build(root), 0)
+            self.assertEqual(sorted(path.name for path in package.iterdir()),
+                             ["MediaMongoose-9.9-macos-arm64-unsigned.dependencies.json",
+                              "MediaMongoose-9.9-macos-arm64-unsigned.zip",
+                              "MediaMongoose-9.9-macos-arm64-unsigned.zip.sha256",
+                              "MediaMongoose.app"])
+            self.assertFalse((root / "build" / "macos-arm64" / "stale").exists())
+
+    def test_custom_build_paths_are_never_cleared(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            dist = root / "custom-dist"
+            (dist / "MediaMongoose.app").mkdir(parents=True)
+            work = root / "custom-work"
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(self._run_build(root, ["--dist-dir", str(dist), "--work-dir", str(work)]), 1)
+            self.assertTrue((dist / "MediaMongoose.app").is_dir())
+            (work / "keep").mkdir(parents=True)
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(self._run_build(root, ["--dist-dir", str(root / "new-dist"),
+                                                        "--work-dir", str(work)]), 1)
+            self.assertTrue((work / "keep").is_dir())
+
     def test_isolated_smoke_report_checks_standalone_assets_and_lifecycle(self):
         with tempfile.TemporaryDirectory() as folder:
             report = Path(folder, "report.json")
@@ -373,7 +544,7 @@ class LauncherPackagingTests(unittest.TestCase):
             data = json.loads(report.read_text())
             self.assertTrue(data["frozen"])
             self.assertFalse(data["success"])
-            self.assertIn("Tcl/Tk splash startup failed", data["error"])
+            self.assertIn("Tcl/Tk splash/setup dialog startup failed", data["error"])
 
 if __name__ == "__main__":
     unittest.main()
