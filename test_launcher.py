@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import hashlib
 import http.client
 import io
 import json
@@ -441,6 +442,23 @@ class LauncherPackagingTests(unittest.TestCase):
             data = json.loads(report.read_text())
             self.assertEqual((data["archive"], data["target"]), (archive.name, "windows-x64"))
             self.assertTrue(archive.with_suffix(".zip.sha256").read_text().startswith(data["sha256"] + "  "))
+            self.assertEqual(report.parent, work)
+            self.assertFalse(archive.with_suffix(".smoke-report.json").exists())
+            preview = work / "zip-check"
+            manifest = preview / (archive.stem + ".files.sha256")
+            self.assertEqual({path.name for path in preview.iterdir()},
+                             {"MediaMongoose", inventory.name, manifest.name})
+            self.assertEqual((preview / inventory.name).read_bytes(), inventory.read_bytes())
+            checksums = {}
+            for line in manifest.read_text(encoding="utf-8").splitlines():
+                digest, relative = line.split("  ", 1)
+                self.assertEqual(hashlib.sha256((preview / relative).read_bytes()).hexdigest(), digest)
+                checksums[relative] = digest
+            self.assertEqual(set(checksums),
+                             {path.relative_to(preview).as_posix() for path in preview.rglob("*")
+                              if path.is_file() and path != manifest})
+            self.assertIn("MediaMongoose/MediaMongoose.exe", checksums)
+            self.assertIn("MediaMongoose/_internal/static/app.js", checksums)
 
     def test_zip_verification_rejects_corruption_and_stale_assets_before_launching(self):
         for problem in ("checksum", "static asset", "inventory"):
@@ -458,7 +476,7 @@ class LauncherPackagingTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "checksum|stale or incorrect"):
                         build_app.verify_package(archive, inventory, work, "windows-x64", "1.2.3")
                 run.assert_not_called()
-                self.assertFalse(archive.with_suffix(".smoke-report.json").exists())
+                self.assertFalse((work / (archive.stem + ".smoke-report.json")).exists())
 
     def test_zip_verification_rejects_failed_unfrozen_or_mismatched_smoke_reports(self):
         for invalid in ({"success": False}, {"frozen": False}, {"version": "0.0.0"}, {"platform": "darwin"}):
@@ -473,7 +491,7 @@ class LauncherPackagingTests(unittest.TestCase):
                         mock.patch.object(build_app.subprocess, "run", side_effect=smoke):
                     with self.assertRaisesRegex(ValueError, "smoke report failed"):
                         build_app.verify_package(archive, inventory, work, "windows-x64", "1.2.3")
-                self.assertFalse(archive.with_suffix(".smoke-report.json").exists())
+                self.assertFalse((work / (archive.stem + ".smoke-report.json")).exists())
 
     def test_logo_is_scaled_without_distortion_and_transparency_is_composited(self):
         with tempfile.TemporaryDirectory() as folder:

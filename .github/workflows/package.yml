@@ -89,7 +89,16 @@ jobs:
         run: python -m pip check
       - name: Build and verify the extracted native ZIP
         run: python build_app.py --verify
-      - name: Upload verified unsigned previews
+      - name: Upload directly usable Windows preview
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaMongoose-${{ matrix.target }}-unsigned
+          if-no-files-found: error
+          include-hidden-files: true
+          path: ${{ env.BUILD_DIR }}/zip-check/
+      - name: Upload native macOS ZIP preview
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: MediaMongoose-${{ matrix.target }}-unsigned
@@ -98,14 +107,25 @@ jobs:
             ${{ env.PACKAGE_DIR }}/*.zip
             ${{ env.PACKAGE_DIR }}/*.sha256
             ${{ env.PACKAGE_DIR }}/*.dependencies.json
-            ${{ env.PACKAGE_DIR }}/*.smoke-report.json
-      - name: Upload smoke diagnostics after failure
-        if: failure()
+      - name: Preserve Windows release ZIP inputs
+        if: runner.os == 'Windows' && needs.metadata.outputs.create_draft == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: MediaMongoose-${{ matrix.target }}-smoke-failure
+          name: MediaMongoose-${{ matrix.target }}-release-inputs
+          if-no-files-found: error
+          path: |
+            ${{ env.PACKAGE_DIR }}/*.zip
+            ${{ env.PACKAGE_DIR }}/*.sha256
+            ${{ env.PACKAGE_DIR }}/*.dependencies.json
+      - name: Upload separate smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaMongoose-${{ matrix.target }}-smoke-diagnostics
           if-no-files-found: ignore
-          path: ${{ env.BUILD_DIR }}/smoke-report.json
+          path: |
+            ${{ env.BUILD_DIR }}/smoke-report.json
+            ${{ env.BUILD_DIR }}/*.smoke-report.json
 
   release:
     name: Create draft prerelease
@@ -117,8 +137,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: MediaMongoose-*-unsigned
-          path: release-assets
+          name: MediaMongoose-windows-x64-release-inputs
+          path: release-assets/MediaMongoose-windows-x64-unsigned
+      - uses: actions/download-artifact@v4
+        with:
+          name: MediaMongoose-macos-arm64-unsigned
+          path: release-assets/MediaMongoose-macos-arm64-unsigned
       - name: Publish both verified packages as a draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -138,7 +162,7 @@ jobs:
           for target in windows-x64 macos-arm64; do
             folder="release-assets/MediaMongoose-$target-unsigned"
             stem="MediaMongoose-$VERSION-$target-unsigned"
-            for suffix in .zip .zip.sha256 .dependencies.json .smoke-report.json; do
+            for suffix in .zip .zip.sha256 .dependencies.json; do
               asset="$folder/$stem$suffix"
               test -s "$asset"
               assets+=("$asset")

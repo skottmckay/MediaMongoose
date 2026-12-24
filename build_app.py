@@ -286,10 +286,19 @@ def verify_package(archive, inventory, work, target, version):
             or data.get("version") != version or data.get("platform") != platform_name):
         raise ValueError(f"Extracted ZIP smoke report failed: {data}")
     data.update(archive=archive.name, sha256=digest, target=target)
-    verified = archive.with_suffix(".smoke-report.json")
+    verified = work / (archive.stem + ".smoke-report.json")
     with verified.open("x", encoding="utf-8") as output:
         json.dump(data, output, indent=2)
         output.write("\n")
+    if target == "windows-x64":
+        shutil.copyfile(inventory, unpacked / inventory.name)
+        payload = sorted(path for path in unpacked.rglob("*") if path.is_file())
+        manifest = unpacked / (archive.stem + ".files.sha256")
+        with manifest.open("x", encoding="utf-8", newline="\n") as output:
+            for path in payload:
+                with path.open("rb") as source:
+                    file_digest = hashlib.file_digest(source, "sha256").hexdigest()
+                output.write(f"{file_digest}  {path.relative_to(unpacked).as_posix()}\n")
     return verified
 
 

@@ -371,8 +371,15 @@ its native Tcl/Tk version for repeatable release inputs. Do not claim byte-ident
 `--verify` checks the ZIP checksum, extracts into fresh build scratch, compares the packaged logo,
 static assets, license and dependency inventory with the checkout, and runs that extracted app's
 frozen smoke check with a 120-second timeout. macOS extraction uses native `ditto` to preserve the
-bundle. A successful check adds a versioned `.smoke-report.json` beside the ZIP, binding the result
-to that archive's SHA-256. A failure prevents CI from uploading a successful package artifact.
+bundle. A successful check writes a versioned `.smoke-report.json` under the build directory,
+binding the result to that archive's SHA-256. Reports are CI diagnostics, never consumer package
+contents or release assets. A failure prevents CI from uploading a successful package artifact.
+For Windows, the verified extraction at `build/windows-x64/zip-check` also receives the dependency
+inventory and a `.files.sha256` manifest covering the app files and inventory. CI uploads this tree
+directly so GitHub's artifact ZIP has the app folder at its root, without a nested app ZIP.
+This manifest checks extracted files, not GitHub's outer artifact ZIP. Canonical release ZIPs retain
+their separate `.zip.sha256` checksums. macOS artifacts retain the native ZIP to preserve bundle
+symlinks and executable permissions; never upload the raw `.app` with `upload-artifact`.
 
 To check an already-built **frozen executable** separately, use a new absolute report path:
 
@@ -397,7 +404,10 @@ checksum/current assets. macOS ZIP creation uses `ditto` to preserve `.app` stru
 
 The [package workflow](.github/workflows/package.yml) runs the reusable Windows/macOS source-test
 workflow for the exact checkout, then builds both native targets with pinned packaging dependencies.
-Only verified ZIPs, checksums, dependency inventories and archive-bound smoke reports become artifacts.
+Consumer artifacts contain the verified app, checksums and dependency inventory. Archive-bound smoke
+reports are uploaded separately as `MediaMongoose-<target>-smoke-diagnostics`, including available
+reports on failure. Tag builds also retain the canonical Windows ZIP in a separate
+`MediaMongoose-windows-x64-release-inputs` artifact for the release job.
 
 - **Validate without releasing:** run **Package unsigned previews** manually on a branch with
   **create_draft** left false. Download the two unsigned artifacts from the successful run.
@@ -406,7 +416,7 @@ Only verified ZIPs, checksums, dependency inventories and archive-bound smoke re
   Alternatively, manually run the workflow on that existing tag with **create_draft** true.
   A mismatched tag or a draft request on a branch fails before tests/builds.
 - **Review and publish:** only after both native packages pass, the final job creates one **draft,
-  prerelease** GitHub Release with both ZIPs and their checksums, inventories and smoke reports.
+  prerelease** GitHub Release with both ZIPs and their checksums and inventories, without smoke reports.
   Check release notes and perform native end-user qualification before manually publishing.
   The tag must still point at the tested commit. Existing releases/assets are never overwritten.
   A failed test/build blocks draft creation. An upload failure can leave an incomplete draft: inspect
@@ -417,6 +427,30 @@ workflow access; creating/pushing tags requires repository write access. Builds/
 `contents: read`. Nothing automatically publishes a draft or marks an unsigned preview as trusted.
 Native Mac Finder/Trash/provider/Safari/permissions checks, Developer ID/notarization and Windows
 public code signing remain release gates. Never bypass OS untrusted-software warnings.
+
+### Signing prerequisites
+
+Signing a ZIP with a detached signature can authenticate a download, but does not make Windows or
+macOS trust the app inside. SHA-256 checksum files detect changes; they are not publisher signatures.
+For native OS trust, sign the app before producing its final archive:
+
+- **Windows:** obtain a publicly trusted code-signing identity through a certificate provider or
+  eligible managed signing service. Complete its identity validation and keep private keys in the
+  provider's supported hardware/cloud custody, not the repository. Add a protected CI signing step
+  for the app's executable and other project-owned PE binaries, with a trusted timestamp, then verify
+  Authenticode signatures before archiving. Signing identifies the publisher but does not guarantee
+  immediate SmartScreen reputation or eliminate every warning.
+- **macOS:** enroll in the Apple Developer Program and obtain a Developer ID Application certificate.
+  Securely provision the certificate/private key and notarization credentials to a protected native
+  Mac job. Sign nested code and the `.app` with the required hardened-runtime settings and tested
+  entitlements; submit an archive using `notarytool`, wait for acceptance, staple the ticket to the
+  app (not the ZIP), then recreate the final ZIP with `ditto`. Verify signing, notarization/Gatekeeper,
+  and the final extracted app on macOS.
+
+Both require protected release credentials, restricted workflow access, signature verification,
+fresh checksums after signing/stapling, and smoke tests of the final signed ZIP. Update unsigned
+filenames and dependency-inventory signing claims only when real signing is implemented. No signing
+credentials or signing/notarization steps are currently configured.
 
 ## Maintenance utilities
 

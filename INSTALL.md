@@ -14,9 +14,10 @@ native validation. Minimum supported OS versions require release qualification.
 There is no public release yet. When published, ZIP previews will appear under
 [GitHub Releases](https://github.com/skottmckay/MediaMongoose/releases). Choose `windows-x64` for
 Windows or `macos-arm64` for Apple Silicon; do not download GitHub's automatic source-code ZIP
-as an app. Each app ZIP has an adjacent `.zip.sha256` checksum, dependency inventory and smoke report.
+as an app. Each release app ZIP has an adjacent `.zip.sha256` checksum and dependency inventory.
 On Windows, compare `Get-FileHash -Algorithm SHA256 <ZIP>` with that checksum; on macOS, run
 `shasum -a 256 -c <ZIP>.sha256` from the directory containing both files.
+Smoke reports are CI diagnostics, not app-download contents or release assets.
 
 Current packages are **unsigned development previews**. Do not bypass
 SmartScreen, Gatekeeper or other untrusted-software warnings. Public releases require code signing
@@ -24,13 +25,19 @@ and, on macOS, notarization.
 
 ### Windows
 
-1. Extract the entire ZIP into a permanent local directory.
-2. Keep `MediaMongoose.exe` and its `_internal` directory together.
+1. Extract the entire ZIP into a permanent local directory, then open its `MediaMongoose` folder.
+2. Keep `MediaMongoose.exe` and its `_internal` directory together inside that folder.
 3. Double-click `MediaMongoose.exe`.
 4. Select **Start library** for Standard, or **Choose folder...** for Preview.
 
 Do not copy just the executable elsewhere; this is a directory bundle, not a single-file app.
 Ordinary use does not require administrator rights.
+
+The Windows **Actions artifact** download extracts directly to the `MediaMongoose` app folder,
+with a dependency inventory and a `.files.sha256` manifest alongside it. There is no inner app ZIP.
+The manifest lists hashes of the extracted app files and inventory; it is not a checksum of GitHub's
+outer artifact ZIP. The `.zip.sha256` supplied separately with a **Release** download instead verifies
+that release's app ZIP.
 
 ### macOS Apple Silicon
 
@@ -40,6 +47,8 @@ old Intel bundle provides Apple Silicon support.
 
 The developer build workflow produces an unsigned ZIP; this is not yet a signed/notarized public
 Mac distribution. See [native release gates](DEVELOPER.md#building-standalone-packages).
+The macOS Actions artifact retains the native app ZIP inside GitHub's download wrapper, because
+uploading the app directory directly would lose executable permissions and bundle symlinks.
 
 ## Dependencies
 

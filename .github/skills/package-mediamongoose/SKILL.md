@@ -127,7 +127,11 @@ uses native `ditto` for the release ZIP; do not substitute a generic recursive Z
 - For CI-equivalent verification, add `--verify` to `build_app.py`. It checks the checksum, extracts
   the ZIP with native bundle preservation, compares source assets and inventory, and smoke-tests the
   extracted app with a 120-second timeout. It writes the ordinary work smoke report plus an
-  archive-bound `.smoke-report.json` beside the ZIP. Do not then reuse that existing smoke-report path
+  archive-bound `.smoke-report.json` in the work directory, not the distribution directory.
+  Windows' `zip-check` tree also contains the inventory and a `.files.sha256` manifest for direct
+  artifact upload; do not upload its canonical ZIP inside the Windows preview. macOS must retain
+  its native ZIP to preserve permissions/symlinks. Upload smoke reports as separate diagnostics,
+  never consumer app downloads or release assets. Do not reuse that existing smoke-report path
   for another run; choose a fresh report if doing an additional manual check.
 - Read the actual smoke report and require both `success: true` and `frozen: true`. It checks
   native Tcl/Tk splash and setup dialog startup, isolated Standard/Preview startup and complete shutdown, the setup
@@ -176,8 +180,9 @@ SmartScreen/Gatekeeper warnings or claim macOS parity from a Windows-only run.
 ## Finish
 
 Report the source revision/worktree scope, version, native target, executable/app and ZIP locations,
-checksum, smoke result and any unverified gates. Keep the requested deliverable, checksum, dependency
-inventory and report together; optionally register the ZIP as an artifact.
+checksum, smoke result and any unverified gates. Keep the requested deliverable, checksum and dependency
+inventory together, with smoke reports retained separately as build diagnostics; optionally register
+the ZIP as an artifact.
 
 Clean only the explicitly known venv/work directories and scratch logs created for this build after
 all checks finish. Do not recursively delete the enclosing run directory if it contains the release.
