@@ -1,7 +1,7 @@
 # Working on MediaMongoose
 
-- Read [README.md](README.md) for user behavior, [INSTALL.md](INSTALL.md) for app/source/dependency
-  installation, and [DEVELOPER.md](DEVELOPER.md) for architecture, configuration contracts,
+- Read [README.md](README.md) for user behavior, [INSTALL.md](INSTALL.md) for app/dependency
+  installation, and [DEVELOPER.md](DEVELOPER.md) for source installation, architecture, configuration contracts,
   testing, maintenance, packaging and platform limits.
   Keep the full repository checkout: `repo_modules.py` imports helpers from `iphoto`, and shared capture
   metadata helpers live in `media_metadata.py`. Run the commands below from the repository root.

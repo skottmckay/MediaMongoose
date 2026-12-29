@@ -11,7 +11,8 @@ Use this procedure for requests such as "recreate the binaries", "build the Wind
 ## Read first
 
 - [Agent instructions](../../../AGENTS.md): scratch/data safety and platform restrictions.
-- [Installation](../../../INSTALL.md): app/source/dependency requirements and data locations.
+- [Installation](../../../INSTALL.md): app/dependency requirements and data locations.
+- [Source installation](../../../DEVELOPER.md#run-from-source): checkout and Python environment setup.
 - [Build documentation](../../../DEVELOPER.md#building-standalone-packages): developer commands and outputs.
 - [Builder](../../../build_app.py), [build requirements](../../../requirements-build.txt) and
   [constraints](../../../constraints-build.txt): authoritative build logic and dependency versions.

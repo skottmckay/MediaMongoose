@@ -1,14 +1,9 @@
 # MediaMongoose
 
-Browse and organize your photos and videos locally, using your web browser. MediaMongoose supports
-Windows and macOS Apple Silicon; no cloud account or OneDrive setup is required.
+Browse and organize your photos and videos locally, using your web browser.
 
-- [Install the app, dependencies, or run from source](INSTALL.md)
-- [Developer documentation](DEVELOPER.md)
-
-MediaMongoose has no public release. Windows development previews are unsigned directory packages.
-Native macOS packaging is configured, but native validation and release signing/notarization are
-still required.
+- [Install the app and dependencies](INSTALL.md)
+- [Run from source and developer documentation](DEVELOPER.md#run-from-source)
 
 ## Start here
 
@@ -20,10 +15,7 @@ Open the MediaMongoose launcher:
 - **Open browser** reopens either running viewer.
 - **Stop** stops that viewer; **Quit** stops both after confirmation when needed.
 
-Standard and Preview can run together from one launcher. Closing a browser tab does not stop its
-server. Opening the desktop app again focuses the existing launcher.
-
-## Choose a mode
+Choose a mode
 
 | | Standard library | Preview folder |
 | --- | --- | --- |
@@ -33,13 +25,16 @@ server. Opening the desktop app again focuses the existing launcher.
 | Collections, export and Import | Yes | No |
 | Folder layout | Managed by MediaMongoose | Any existing layout |
 
-**Preview is not read-only:** deletion affects the selected folder's actual files. Use disposable
-copies when experimenting.
-
-For a new Standard library, choose an empty folder. MediaMongoose creates `Media` and `Collections`
+**For a new Standard library, choose an empty folder.** MediaMongoose creates `Media` and `Collections`
 inside it. You can also select an existing conforming MediaMongoose library. An unorganized photo
 folder cannot be adopted directly: choose an empty library and use **Import** to copy it in, or use
 Preview to browse it without reorganizing.
+
+Standard and Preview can run together from one launcher. Closing a browser tab does not stop its
+server. Opening the desktop app again focuses the existing launcher.
+
+**Preview is not read-only:** deletion affects the selected folder's actual files. Use disposable
+copies when experimenting.
 
 ## Browse and select
 
@@ -111,8 +106,7 @@ In the Standard grid, select **Import**, including when the library is empty:
    differences or moves that would break a track-archive reference are reported without changing the date.
 5. Review the imported, merged, already-imported, skipped, needs-review and failed counts.
 
-Imports always go into the global library, not the currently open curated collection. Required video
-conversions are checked before use; originals remain at the source, not archived inside the library.
+Required video conversions are checked before use; originals remain at the source, not archived inside the library.
 Uncertain dates, ambiguous duplicates and conversions that risk losing HDR or extra tracks are
 reported for review rather than silently accepted. Resized/edited photos are not automatically
 treated as duplicates, and a trimmed video is distinct from its full original.
@@ -178,18 +172,17 @@ playback copies can be regenerated, but collections and recovery records are not
 - **Video/panorama unavailable:** check the tool status under the launcher's **Info** and follow
   [dependency installation](INSTALL.md#dependencies), then restart MediaMongoose.
 - **Video stays blank:** the app retries HEVC playback with an H.264 copy; restarting the browser can
-  clear a stuck decoder. FFmpeg is still required.
+  clear a stuck decoder. FFmpeg is required.
 - **Import stopped:** inspect its issues and use Resume where offered. Do not repeat a write merely
   because the browser lost the response.
 - **Another instance/port conflict:** use the existing launcher or stop only your own server. The
   launcher never kills or adopts an unrelated process.
 
 The launcher's **Info** shows the configuration and diagnostics paths. Diagnostics are under the
-configuration directory's `logs` folder; source terminal runs also print
-errors. See [settings and data locations](INSTALL.md#settings-and-data-locations) and
+configuration directory's `logs` folder. See [settings and data locations](INSTALL.md#settings-and-data-locations) and
 [developer documentation](DEVELOPER.md) for technical diagnostics. MediaMongoose is a local app,
 not a hosted multi-user service; do not expose its server through port forwarding.
 
-**Info** also offers **User guide** and **Installation**. Packaged apps open these bundled guides
-in your browser without needing internet access; source runs open the guides on GitHub.
+**Info** also offers **User guide** and **Installation**. The app opens these bundled guides
+in your browser without needing internet access.
 Links to external websites still require internet access.

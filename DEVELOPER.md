@@ -1,9 +1,103 @@
 # Developing MediaMongoose
 
-[User guide](README.md) | [Install/run from source](INSTALL.md) | [Agent instructions](AGENTS.md)
+[User guide](README.md) | [App installation](INSTALL.md) | [Agent instructions](AGENTS.md)
 
 This document describes implementation contracts, validation, packaging and maintenance.
 The [product plan](PRODUCT_PLAN.md) records the design and remaining release gates.
+
+## Run from source
+
+Use Python **3.10 or newer with Tcl/Tk** and a current browser. Keep the full checkout:
+runtime helpers are imported from `iphoto` and the repository root.
+Use a virtual environment on a local, non-synced path. There is no frontend install/build step;
+Node.js is needed only for frontend tests.
+
+Source dependencies are listed in `requirements.txt`. Packaging uses separate pinned requirements
+and CPython 3.13/3.14; see [Building standalone packages](#building-standalone-packages).
+FFmpeg/ffprobe and Hugin are external programs; see [App dependencies](INSTALL.md#dependencies).
+
+### Windows source checkout
+
+From PowerShell:
+
+```powershell
+git clone https://github.com/skottmckay/MediaMongoose.git
+Set-Location .\MediaMongoose
+python -m venv .venv
+& ".\.venv\Scripts\python.exe" -m pip install -r requirements.txt
+& ".\.venv\Scripts\python.exe" launcher.py
+```
+
+Use the same venv interpreter for later commands, including pip. Activation is optional.
+
+### macOS source checkout
+
+```sh
+git clone https://github.com/skottmckay/MediaMongoose.git
+cd MediaMongoose
+python3 -m venv .venv
+./.venv/bin/python -m pip install -r requirements.txt
+./.venv/bin/python launcher.py
+```
+
+The macOS dependency marker includes Cocoa Foundation bindings for cloud-locality and native Trash
+handling. Apple Photos export is a separate [developer utility](iPhotoExport/README.md).
+Source launches open GitHub documentation through Info; packaged apps open bundled HTML.
+
+### Terminal entry
+
+These examples use the Windows venv; on macOS substitute `./.venv/bin/python` and native paths.
+
+```powershell
+# Standard mode; first run opens browser setup.
+& ".\.venv\Scripts\python.exe" server.py
+
+# Preview an arbitrary existing folder.
+& ".\.venv\Scripts\python.exe" server.py --folder "C:\Photos\Test copy"
+
+# Initialize an existing empty library root without browser setup.
+& ".\.venv\Scripts\python.exe" server.py --default-directory "C:\Photos\Library"
+```
+
+Terminal servers stay running until Ctrl+C. `--port 0` selects a free port; `--no-browser` suppresses
+browser opening. Standard's default port is 8765. Terminal Preview starts at 8766 and can reuse a
+matching folder viewer or try later ports. The desktop launcher owns its servers and uses a free
+Preview port.
+
+Without a configured library, terminal browser setup accepts the full path to an existing empty
+folder or managed library. Select **Use this library** to validate and initialize it.
+See [First-run library setup](INSTALL.md#first-run-library-setup) for layout and data-safety rules.
+
+## Configuration
+
+User data locations are listed in [App installation](INSTALL.md#settings-and-data-locations).
+`--config PATH` selects another configuration/cache location, not the library root. Keep it outside
+the library in writable, non-synced storage. The desktop single-instance rule still applies;
+close the existing launcher before testing a different configuration.
+
+Use [the Windows example](config.example.json) or [macOS example](config.example.macos.json) as a
+template for manual settings; never overwrite an existing config. The root's `Media`/`Collections`
+folders must exist; writing JSON alone does not initialize them.
+
+```json
+{
+  "root": "C:\\Photos\\Library",
+  "temp_dir": "C:\\MediaMongoose\\Temp",
+  "conversion_cache_max_mb": 1024,
+  "port": 8765
+}
+```
+
+- `root`: one absolute library directory. `Media` and `Collections` use those exact names on
+  case-sensitive volumes. `roots` and `collections_dir` are rejected settings.
+- `temp_dir`: optional absolute panorama scratch directory; defaults to the OS temp folder. Keep it
+  writable, non-synced and outside the library, with enough space. Invalid locations produce errors.
+- `conversion_cache_max_mb`: positive integer in MiB, default 1024. Limits full-size display/playback
+  copies, not originals, metadata, thumbnails, collections or import recovery data.
+- `port`: Standard's port, default 8765. An occupied port is reported; unrelated processes are not stopped.
+
+JSON paths are literal and native: use escaped Windows backslashes or macOS paths. `~`, `$HOME` and
+`%USERPROFILE%` are not expanded in JSON. Restart after config edits; Rescan does not reload settings.
 
 ## Architecture
 
@@ -315,7 +409,7 @@ documentation.
 
 ## Testing
 
-Install source dependencies as described in [INSTALL.md](INSTALL.md#run-from-source). Run the smallest
+Install source dependencies as described in [Run from source](#run-from-source). Run the smallest
 relevant tests from the repository root:
 
 ```text
