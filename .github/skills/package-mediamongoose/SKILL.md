@@ -162,7 +162,8 @@ uses native `ditto` for the release ZIP; do not substitute a generic recursive Z
   smoke check; a successful source import is not enough.
 - Runtime imports include bare `photo_id` and `video_convert` modules through `repo_modules.py`.
   The builder includes the `iphoto` search path so those shared helpers are collected.
-- The splash and launcher use the root `logo.png`, not a downloaded image.
+- The splash and launcher use the root `logo.png`, not a downloaded image. The builder derives the
+  `.icns`/`.ico` app icon from it; do not commit or hand-edit a separate icon file.
 - Do not "fix" a frozen failure by patching installed site-packages or manually changing only the
   extracted release directory. Fix the committed build/runtime logic, test and rebuild a fresh artifact.
 

@@ -461,6 +461,8 @@ to preserve a previous build or keep artifacts outside a synced checkout.
 Custom paths are never cleared: the work directory must be empty and outputs must not exist.
 Do not manually assemble a basic PyInstaller command: native HEIF libraries, geocoding data/dynamic
 SciPy imports, Tcl/Tk ZIP resources, browser assets, `logo.png` and helper imports need collection.
+The builder also generates the app icon (`.icns` on macOS, `.ico` on Windows) from a fixed
+mongoose-head crop of `logo.png` (`ICON_CROP` in `build_app.py`); no separate icon file is committed.
 
 Outputs are a directory/app, versioned ZIP, SHA-256 checksum, dependency inventory and notices.
 The pinned build-only Markdown dependency renders `README.md`, `INSTALL.md` and `DEVELOPER.md`

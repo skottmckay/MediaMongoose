@@ -12,6 +12,7 @@ build/
 develop-eggs/
 dist/
 /package/
+/releases/
 downloads/
 eggs/
 .eggs/

@@ -647,6 +647,20 @@ Write-Output "<hello>"
             self.assertEqual((work / "_tcl_data" / "init.tcl").read_text(), "native script fixture")
             self.assertEqual((work / "_tk_data" / "tk.tcl").read_text(), "native script fixture")
 
+    def test_app_icon_is_generated_from_logo_and_referenced_by_spec(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as folder:
+            for target, suffix, largest in (("macos-arm64", ".icns", 1024), ("windows-x64", ".ico", 256)):
+                icon = build_app.write_app_icon(folder, target)
+                self.assertEqual(icon.suffix, suffix)
+                with Image.open(icon) as image:
+                    self.assertEqual(max(image.size), largest)
+                    image = image.convert("RGBA")
+                    self.assertEqual(image.getpixel((0, 0))[3], 0)
+                    self.assertEqual(image.getpixel((largest // 2, largest // 2))[3], 255)
+                spec = build_app.spec_text(Path(folder, "notices"), "9.9", target, icon=icon)
+                self.assertIn(f"icon={str(icon)!r}", spec)
+
     def _fake_build(self, root, pyinstaller_ok=True):
         def run(command, **kwargs):
             if "PyInstaller" in command:
@@ -675,6 +689,7 @@ Write-Output "<hello>"
                 mock.patch.object(build_app, "dependency_notices", side_effect=notices),
                 mock.patch.object(build_app, "render_documentation"),
                 mock.patch.object(build_app, "tkinter_resources", return_value=[]),
+                mock.patch.object(build_app, "write_app_icon", return_value=None),
                 mock.patch.object(build_app, "archive_app", side_effect=archive),
                 mock.patch.object(build_app.subprocess, "run", side_effect=run),
                 mock.patch.object(build_app.sys, "version_info", (3, 13, 0))]
