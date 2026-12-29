@@ -174,6 +174,9 @@ tests and both extracted-ZIP checks pass. No draft is automatically published. S
 guide for the release procedure and required Actions permissions. Use the user's approved ref; local changes
 must be committed/pushed before CI can build them. Do not push merely to make packaging possible.
 Inspect both jobs' results and smoke reports before claiming both packages succeeded.
+`python release.py patch|minor|major` tags/pushes the current version from a clean, up-to-date `main`,
+then commits/pushes the chosen next development version. `main` aliases `major`. Creating the script
+does not authorize running it: a release run pushes tags and triggers draft-release creation.
 
 Current outputs are **unsigned development previews**, not signed public releases. macOS native
 dependency pins and Finder behavior still need native validation; Developer ID signing/notarization,

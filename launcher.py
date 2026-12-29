@@ -397,6 +397,26 @@ def _stop_smoke_viewer(service):
                            f"(state: {status['state']}, worker alive: {worker_alive}){detail}")
 
 
+def _wait_smoke_viewer(service, timeout=30):
+    import traceback
+
+    deadline = time.monotonic() + timeout
+    while True:
+        status = service.snapshot()
+        if status["state"] != "starting":
+            if status["state"] != "running":
+                raise RuntimeError(f"{service.mode.capitalize()} did not start "
+                                   f"(state: {status['state']}): {status['error']}")
+            return
+        if time.monotonic() > deadline:
+            worker = service.worker
+            frame = sys._current_frames().get(worker.ident) if worker is not None else None
+            stack = "".join(traceback.format_stack(frame)) if frame is not None else "No startup worker stack available."
+            raise RuntimeError(f"{service.mode.capitalize()} server startup timed out "
+                               f"(state: {status['state']}). Startup worker stack:\n{stack}")
+        time.sleep(.02)
+
+
 def smoke_test(report_path):
     """Verify a frozen directory without opening any real library/config or relying on installed tools."""
     report_path = Path(report_path)
@@ -444,13 +464,7 @@ def smoke_test(report_path):
                 standard.start(port=0)
                 preview.start(str(folder), port=0)
                 for service in (standard, preview):
-                    deadline = time.monotonic() + 30
-                    while service.snapshot()["state"] == "starting":
-                        if time.monotonic() > deadline:
-                            raise RuntimeError("Server startup timed out.")
-                        time.sleep(.02)
-                    if service.snapshot()["state"] != "running":
-                        raise RuntimeError(service.snapshot()["error"])
+                    _wait_smoke_viewer(service)
                 def get(service, path):
                     with urllib.request.urlopen(service.snapshot()["url"] + path, timeout=10) as response:
                         return response.read()

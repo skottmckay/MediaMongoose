@@ -40,7 +40,7 @@
 Run the smallest relevant tests; the existing suites are:
 
 ```text
-python -m unittest test_media_metadata test_library test_library_layout test_collection_store test_server test_imports test_import_foundations test_import_service test_launcher test_rotate test_recycle test_platform
+python -m unittest test_media_metadata test_library test_library_layout test_collection_store test_server test_imports test_import_foundations test_import_service test_launcher test_release test_rotate test_recycle test_platform
 node --experimental-vm-modules --test frontend.test.cjs
 ```
 

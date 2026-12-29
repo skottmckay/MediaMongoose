@@ -437,6 +437,33 @@ class LauncherRuntimeTests(unittest.TestCase):
 
 
 class LauncherPackagingTests(unittest.TestCase):
+    def test_smoke_startup_timeout_identifies_the_blocked_owned_worker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            service = runtime.ViewerProcess("standard", str(Path(folder, "config.json")))
+            entered, release = threading.Event(), threading.Event()
+            make_server = runtime.server.make_setup_server
+
+            def blocked_setup(*args, **kwargs):
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError("blocked startup fixture was not released")
+                return make_server(*args, **kwargs)
+
+            with mock.patch.object(runtime.server, "make_setup_server", side_effect=blocked_setup):
+                service.start(port=0)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    with self.assertRaises(RuntimeError) as error:
+                        launcher._wait_smoke_viewer(service, timeout=.05)
+                    self.assertIn("Standard server startup timed out (state: starting)", str(error.exception))
+                    self.assertIn("blocked_setup", str(error.exception))
+                    self.assertIn("make_setup_server", str(error.exception))
+                    self.assertEqual(service.snapshot()["state"], "starting")
+                finally:
+                    release.set()
+                    launcher._stop_smoke_viewer(service)
+            self.assertEqual(service.snapshot()["state"], "stopped")
+
     @unittest.skipUnless(importlib.util.find_spec("markdown"), "Markdown is a build-only dependency")
     def test_bundled_guides_render_tables_code_anchors_and_offline_navigation(self):
         with tempfile.TemporaryDirectory() as folder:

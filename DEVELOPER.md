@@ -316,7 +316,7 @@ Install source dependencies as described in [INSTALL.md](INSTALL.md#run-from-sou
 relevant tests from the repository root:
 
 ```text
-python -m unittest test_media_metadata test_library test_library_layout test_collection_store test_server test_imports test_import_foundations test_import_service test_launcher test_rotate test_recycle test_platform
+python -m unittest test_media_metadata test_library test_library_layout test_collection_store test_server test_imports test_import_foundations test_import_service test_launcher test_release test_rotate test_recycle test_platform
 node --experimental-vm-modules --test frontend.test.cjs
 ```
 
@@ -380,6 +380,10 @@ frozen smoke check with a 120-second timeout. macOS extraction uses native `ditt
 bundle. A successful check writes a versioned `.smoke-report.json` under the build directory,
 binding the result to that archive's SHA-256. Reports are CI diagnostics, never consumer package
 contents or release assets. A failure prevents CI from uploading a successful package artifact.
+Viewer startup retains a 30-second smoke deadline. On timeout, the report identifies the viewer's
+state and captures its startup worker's Python stack, without local-variable values. Use this native
+diagnostic to identify the blocking operation; do not skip the check or assume expected negative-test
+tracebacks are the failure. A passing source-test job does not prove the frozen smoke check passes.
 For Windows, the verified extraction at `build/windows-x64/zip-check` also receives the dependency
 inventory and a `.files.sha256` manifest covering the app files and inventory. CI uploads this tree
 directly so GitHub's artifact ZIP has the app folder at its root, without a nested app ZIP.
@@ -433,6 +437,36 @@ workflow access; creating/pushing tags requires repository write access. Builds/
 `contents: read`. Nothing automatically publishes a draft or marks an unsigned preview as trusted.
 Native Mac Finder/Trash/provider/Safari/permissions checks, Developer ID/notarization and Windows
 public code signing remain release gates. Never bypass OS untrusted-software warnings.
+
+#### Release helper
+
+From the repository root, with all intended changes committed on `main`:
+
+```powershell
+python release.py patch
+# Or: python release.py minor
+# Or: python release.py major
+```
+
+The argument chooses the **next development version**, not the version being released. For a current
+`VERSION = "0.1.1"`, all three commands release `v0.1.1`; patch then advances `main` to `0.1.2`,
+minor to `0.2.0`, and major to `1.0.0`. `main` is accepted as an alias for `major`.
+The script reads the current literal version from `launcher.py`, fetches the configured upstream,
+and rejects dirty/non-main checkouts, an upstream other than remote `main`, a behind branch, or an
+existing version tag. It does not stage or commit pending user changes, rebase, force-push, or move tags.
+
+An annotated current-version tag and any already-committed local `main` changes are pushed together
+atomically. Only after that succeeds does the script update just `launcher.py`, commit the development
+version bump, and push `main` again. The tag remains on the released code, not the version-bump commit.
+Git hooks and signing configuration are respected. Authentication must already be available.
+The script does not wait for CI or publish the resulting draft; review both native jobs and publish
+manually as described above.
+
+If a push or hook fails, read the reported state before retrying. A failed atomic push retains the local
+tag: inspect the remote and retry the push manually if appropriate. If the release push succeeded but
+the bump/second push failed, the release tag is already live; finish the bump or retry its push manually
+after checking `git status` and `git log`. Do not rerun the release command for that version or delete/move
+an already-pushed tag to work around a failure.
 
 ### Signing prerequisites
 
