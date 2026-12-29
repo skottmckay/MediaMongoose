@@ -454,6 +454,8 @@ minor to `0.2.0`, and major to `1.0.0`. `main` is accepted as an alias for `majo
 The script reads the current literal version from `launcher.py`, fetches the configured upstream,
 and rejects dirty/non-main checkouts, an upstream other than remote `main`, a behind branch, or an
 existing version tag. It does not stage or commit pending user changes, rebase, force-push, or move tags.
+Checkout identity resolves both paths, accepting equivalent Windows short paths/junctions and macOS
+directory aliases without accepting a different repository root.
 
 An annotated current-version tag and any already-committed local `main` changes are pushed together
 atomically. Only after that succeeds does the script update just `launcher.py`, commit the development

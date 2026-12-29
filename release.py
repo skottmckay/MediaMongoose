@@ -25,7 +25,7 @@ def git(*args):
 
 
 def release(bump):
-    if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT:
+    if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT.resolve():
         raise ReleaseError("Run the script from a full MediaMongoose checkout.")
     if git("branch", "--show-current") != "main":
         raise ReleaseError("Release from the main branch, not a detached HEAD or topic branch.")

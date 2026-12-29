@@ -3,6 +3,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -41,11 +42,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
 
-    def run_release(self, bump, git_override=None):
+    def run_release(self, bump, git_override=None, root=None):
         stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(release, "ROOT", self.repo))
-            stack.enter_context(mock.patch.object(build_app, "ROOT", self.repo))
+            stack.enter_context(mock.patch.object(release, "ROOT", root or self.repo))
+            stack.enter_context(mock.patch.object(build_app, "ROOT", root or self.repo))
             stack.enter_context(mock.patch.dict(os.environ, self.env))
             stack.enter_context(contextlib.redirect_stdout(stdout))
             stack.enter_context(contextlib.redirect_stderr(stderr))
@@ -53,6 +54,22 @@ class ReleaseTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(release, "git", side_effect=git_override))
             status = release.main([bump])
         return status, stdout.getvalue(), stderr.getvalue()
+
+    def test_release_accepts_an_alias_of_the_checkout_directory(self):
+        alias = self.base / "checkout-alias"
+        if sys.platform == "win32":
+            import _winapi
+            _winapi.CreateJunction(str(self.repo), str(alias))
+            self.addCleanup(os.rmdir, alias)
+        else:
+            alias.symlink_to(self.repo, target_is_directory=True)
+            self.addCleanup(alias.unlink)
+        status, _, stderr = self.run_release("patch", root=alias)
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(self.git("rev-parse", "v1.2.3^{}", cwd=self.remote), self.initial)
+        self.assertIn(b'VERSION = "1.2.4"', self.launcher.read_bytes())
+        self.assertEqual(self.git("rev-parse", "main", cwd=self.remote), self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_release_tags_current_commit_then_pushes_patch_bump_preserving_other_bytes(self):
         self.launcher.write_bytes(self.before + b'# shipped change\r\n')
