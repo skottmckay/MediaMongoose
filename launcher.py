@@ -12,7 +12,7 @@ import threading
 import time
 import webbrowser
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 BRAND_BACKGROUND = "#edf7f6"
 
 
