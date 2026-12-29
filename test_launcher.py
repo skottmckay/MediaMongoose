@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import http.client
+import importlib.util
 import io
 import json
 import os
@@ -86,6 +87,30 @@ class LauncherOwnershipTests(unittest.TestCase):
 
 
 class LauncherWindowTests(unittest.TestCase):
+    def test_documentation_errors_are_logged_and_shown_without_silent_fallback(self):
+        from tkinter import messagebox
+        for problem in ("browser refused", "browser failed", "missing bundled guide"):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as folder:
+                info = launcher.InfoWindow.__new__(launcher.InfoWindow)
+                info.window = mock.sentinel.window
+                frozen = problem == "missing bundled guide"
+                with mock.patch.object(launcher, "__file__", str(Path(folder, "launcher.py"))), \
+                        mock.patch.object(sys, "frozen", frozen, create=True), \
+                        mock.patch.object(launcher.webbrowser, "open", return_value=False) as browser, \
+                        mock.patch.object(messagebox, "showerror") as notify, \
+                        self.assertLogs(level="ERROR") as logged:
+                    if problem == "browser failed":
+                        browser.side_effect = OSError("browser unavailable")
+                    info.open_documentation("README.md")
+                notify.assert_called_once()
+                self.assertEqual(notify.call_args.kwargs["parent"], mock.sentinel.window)
+                self.assertIn("Could not open documentation", logged.output[0])
+                if frozen:
+                    browser.assert_not_called()
+                    self.assertIn("bundled documentation is missing", notify.call_args.args[1])
+                else:
+                    browser.assert_called_once()
+
     def test_quit_confirmation_counts_only_active_viewers(self):
         for count, wording in enumerate((None, "The viewer will stop.", "Both viewers will stop.")):
             with self.subTest(count=count):
@@ -201,6 +226,24 @@ class LauncherRuntimeTests(unittest.TestCase):
             self.assertEqual({name: field.get() for name, field in info.paths.items()},
                              {"Configuration": "/Config dir/config.json", "Diagnostics": "/Logs/launcher.log"})
             self.assertEqual(str(info.paths["Configuration"].cget("state")), "readonly")
+            buttons = {child.cget("text"): child
+                       for frame in info.window.winfo_children()[0].winfo_children()
+                       for child in frame.winfo_children() if isinstance(child, tkinter.ttk.Button)}
+            for frozen in (False, True):
+                with self.subTest(frozen=frozen), tempfile.TemporaryDirectory(prefix="guide with spaces ") as folder:
+                    module = Path(folder, "launcher.py")
+                    (module.parent / "docs").mkdir()
+                    for name in ("README", "INSTALL"):
+                        (module.parent / "docs" / (name + ".html")).write_text("<html>Offline guide</html>")
+                    with mock.patch.object(sys, "frozen", frozen, create=True), \
+                            mock.patch.object(launcher, "__file__", str(module)), \
+                            mock.patch.object(launcher.webbrowser, "open", return_value=True) as browser:
+                        for label, name in (("User guide", "README"), ("Installation", "INSTALL")):
+                            buttons[label].invoke()
+                            expected = ((module.parent / "docs" / (name + ".html")).as_uri() if frozen else
+                                        "https://github.com/skottmckay/MediaMongoose/blob/main/" + name + ".md")
+                            self.assertEqual(browser.call_args.args, (expected,))
+                        self.assertEqual(browser.call_count, 2)
         finally:
             root.destroy()
 
@@ -394,6 +437,43 @@ class LauncherRuntimeTests(unittest.TestCase):
 
 
 class LauncherPackagingTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("markdown"), "Markdown is a build-only dependency")
+    def test_bundled_guides_render_tables_code_anchors_and_offline_navigation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in build_app.DOCUMENTATION:
+                (root / name).write_text("""# Guide
+
+## Dependencies
+
+[Install](INSTALL.md#dependencies) [Guide](./README.md) [Developer](DEVELOPER.md#testing)
+[Source](launcher.py) [External](https://example.com/page) [Section](#dependencies)
+
+| Tool | Use |
+| --- | --- |
+| FFmpeg | Video |
+
+```powershell
+Write-Output "<hello>"
+```
+""", encoding="utf-8")
+            output = root / "docs"
+            with mock.patch.object(build_app, "ROOT", root):
+                build_app.render_documentation(output, "1.2.3")
+            self.assertEqual({path.name for path in output.iterdir()},
+                             {"README.html", "INSTALL.html", "DEVELOPER.html"})
+            for page in output.iterdir():
+                text = page.read_text(encoding="utf-8")
+                self.assertIn("<table>", text)
+                self.assertIn('<pre><code class="language-powershell">', text)
+                self.assertIn("&lt;hello&gt;", text)
+                self.assertIn('id="dependencies"', text)
+                for href in ("INSTALL.html#dependencies", "README.html", "DEVELOPER.html#testing",
+                             "https://github.com/skottmckay/MediaMongoose/blob/v1.2.3/launcher.py",
+                             "https://example.com/page", "#dependencies"):
+                    self.assertIn('href="' + href + '"', text)
+                self.assertIn("MediaMongoose 1.2.3", text)
+
     def test_release_tag_must_match_the_literal_app_version(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -415,6 +495,14 @@ class LauncherPackagingTests(unittest.TestCase):
             output = resources / name
             output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, output)
+        work.mkdir()
+        for name in build_app.DOCUMENTATION:
+            source = work / "docs" / (Path(name).stem + ".html")
+            source.parent.mkdir(exist_ok=True)
+            source.write_text("<html>Current guide</html>", encoding="utf-8")
+            output = resources / "docs" / source.name
+            output.parent.mkdir(exist_ok=True)
+            shutil.copyfile(source, output)
         inventory = dist / "MediaMongoose-1.2.3-windows-x64-unsigned.dependencies.json"
         inventory.write_text('{"version": "1.2.3"}', encoding="utf-8")
         (resources / "third_party").mkdir()
@@ -422,7 +510,6 @@ class LauncherPackagingTests(unittest.TestCase):
         (dist / "MediaMongoose" / "MediaMongoose.exe").write_bytes(b"fixture executable")
         archive = dist / "MediaMongoose-1.2.3-windows-x64-unsigned.zip"
         build_app.archive_app(dist / "MediaMongoose", archive, "windows-x64")
-        work.mkdir()
         return root, archive, inventory, work
 
     def test_zip_verification_runs_the_extracted_app_and_exports_bound_smoke_evidence(self):
@@ -459,9 +546,10 @@ class LauncherPackagingTests(unittest.TestCase):
                               if path.is_file() and path != manifest})
             self.assertIn("MediaMongoose/MediaMongoose.exe", checksums)
             self.assertIn("MediaMongoose/_internal/static/app.js", checksums)
+            self.assertIn("MediaMongoose/_internal/docs/README.html", checksums)
 
     def test_zip_verification_rejects_corruption_and_stale_assets_before_launching(self):
-        for problem in ("checksum", "static asset", "inventory"):
+        for problem in ("checksum", "static asset", "inventory", "documentation"):
             with self.subTest(problem=problem), tempfile.TemporaryDirectory() as folder:
                 root, archive, inventory, work = self._zip_fixture(Path(folder))
                 if problem == "checksum":
@@ -469,8 +557,10 @@ class LauncherPackagingTests(unittest.TestCase):
                         output.write(b"changed")
                 elif problem == "static asset":
                     (root / "static" / "app.js").write_bytes(b"new source revision")
-                else:
+                elif problem == "inventory":
                     inventory.write_text('{"version": "different"}')
+                else:
+                    (work / "docs" / "README.html").write_text("<html>New guide</html>")
                 with mock.patch.object(build_app, "ROOT", root), \
                         mock.patch.object(build_app.subprocess, "run") as run:
                     with self.assertRaisesRegex(ValueError, "checksum|stale or incorrect"):
@@ -556,6 +646,7 @@ class LauncherPackagingTests(unittest.TestCase):
                 mock.patch.object(build_app, "launcher_version", return_value="9.9"),
                 mock.patch.object(build_app, "check_dependencies"),
                 mock.patch.object(build_app, "dependency_notices", side_effect=notices),
+                mock.patch.object(build_app, "render_documentation"),
                 mock.patch.object(build_app, "tkinter_resources", return_value=[]),
                 mock.patch.object(build_app, "archive_app", side_effect=archive),
                 mock.patch.object(build_app.subprocess, "run", side_effect=run),

@@ -87,6 +87,8 @@ jobs:
           python -m pip install --only-binary=:all: -r requirements-build.txt
       - name: Check dependency compatibility
         run: python -m pip check
+      - name: Test packaging and offline documentation
+        run: python -m unittest test_launcher.LauncherPackagingTests
       - name: Build and verify the extracted native ZIP
         run: python build_app.py --verify
       - name: Upload directly usable Windows preview

@@ -142,6 +142,9 @@ uses native `ditto` for the release ZIP; do not substitute a generic recursive Z
   archive basename, so run a checksum-file utility from the distribution directory.
 - Confirm the packaged `logo.png` matches the current [logo](../../../logo.png) and packaged static
   assets match the intended checkout. This prevents handing back a stale ZIP after UI changes.
+- The pinned build-only Markdown dependency renders README, INSTALL and DEVELOPER to bundled HTML.
+  Keep the builder's `docs` resource collection and extracted-ZIP byte checks. Info opens local HTML
+  in frozen apps; guide-to-guide links work offline and repository links target the app-version tag.
 - Confirm the ZIP includes the complete executable directory or `.app`, notices and dependency data,
   with no personal config, import jobs, media library, FFmpeg or Hugin executables.
 - GUI verification is separate: with required approval, open the rebuilt app, inspect splash/artwork

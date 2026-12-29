@@ -366,10 +366,16 @@ Do not manually assemble a basic PyInstaller command: native HEIF libraries, geo
 SciPy imports, Tcl/Tk ZIP resources, browser assets, `logo.png` and helper imports need collection.
 
 Outputs are a directory/app, versioned ZIP, SHA-256 checksum, dependency inventory and notices.
+The pinned build-only Markdown dependency renders `README.md`, `INSTALL.md` and `DEVELOPER.md`
+into styled HTML under the build `docs` directory, then bundles them under the app's `docs` resources.
+Info opens those local pages in frozen apps; source runs open GitHub documentation. Guide-to-guide
+links stay offline, heading anchors/tables/code are rendered, and other relative repository links
+point to the app version's GitHub tag. Missing guides or browser failures are reported explicitly.
+The extracted-ZIP check compares all three generated pages with the packaged copies.
 No FFmpeg/Hugin, configs, media or jobs are bundled. Inventory records Python; separately pin/record
 its native Tcl/Tk version for repeatable release inputs. Do not claim byte-identical signed builds.
 `--verify` checks the ZIP checksum, extracts into fresh build scratch, compares the packaged logo,
-static assets, license and dependency inventory with the checkout, and runs that extracted app's
+static assets, license, rendered documentation and dependency inventory with the checkout, and runs that extracted app's
 frozen smoke check with a 120-second timeout. macOS extraction uses native `ditto` to preserve the
 bundle. A successful check writes a versioned `.smoke-report.json` under the build directory,
 binding the result to that archive's SHA-256. Reports are CI diagnostics, never consumer package

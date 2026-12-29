@@ -6,6 +6,9 @@
 
 The app package includes Python and its libraries. You do not need Git, pip or Node.js.
 FFmpeg and Hugin are separate programs; see [Dependencies](#dependencies).
+Use the launcher's **Info → User guide** or **Info → Installation** to open bundled, readable HTML
+guides in your browser, including when offline. The Developer guide is linked from those pages.
+External links require internet access. Source launches open the documentation on GitHub instead.
 
 Supported package targets are **Windows x64** and **macOS Apple Silicon (arm64)**. There is no Intel
 Mac package. Windows native/frozen checks have passed; the macOS packaging workflow still needs

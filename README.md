@@ -189,3 +189,7 @@ configuration directory's `logs` folder; source terminal runs also print
 errors. See [settings and data locations](INSTALL.md#settings-and-data-locations) and
 [developer documentation](DEVELOPER.md) for technical diagnostics. MediaMongoose is a local app,
 not a hosted multi-user service; do not expose its server through port forwarding.
+
+**Info** also offers **User guide** and **Installation**. Packaged apps open these bundled guides
+in your browser without needing internet access; source runs open the guides on GitHub.
+Links to external websites still require internet access.

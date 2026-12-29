@@ -16,6 +16,15 @@ VERSION = "0.1.1"
 BRAND_BACKGROUND = "#edf7f6"
 
 
+def documentation_url(filename):
+    if getattr(sys, "frozen", False):
+        path = Path(__file__).with_name("docs") / (Path(filename).stem + ".html")
+        if not path.is_file():
+            raise FileNotFoundError(f"The bundled documentation is missing: {path}")
+        return path.as_uri()
+    return "https://github.com/skottmckay/MediaMongoose/blob/main/" + filename
+
+
 def logo_image(size, background=BRAND_BACKGROUND):
     from PIL import Image, ImageOps
 
@@ -134,6 +143,11 @@ class InfoWindow:
         ttk.Label(frame, textvariable=tools, wraplength=560).pack(anchor="w", pady=(4, 12))
         ttk.Label(frame, text="Closing browser tabs leaves servers running. Stop here before changing libraries.",
                   wraplength=560).pack(anchor="w", pady=(0, 12))
+        guides = ttk.Frame(frame)
+        guides.pack(anchor="w", pady=(0, 12))
+        for label, filename in (("User guide", "README.md"), ("Installation", "INSTALL.md")):
+            ttk.Button(guides, text=label,
+                       command=lambda name=filename: self.open_documentation(name)).pack(side="left", padx=(0, 8))
         self.paths = {}
         for label, value in (("Configuration", config_path), ("Diagnostics", log_path)):
             ttk.Label(frame, text=label, font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
@@ -143,6 +157,17 @@ class InfoWindow:
             field.pack(anchor="w", fill="x", pady=(4, 12))
             self.paths[label] = field
         ttk.Button(frame, text="Close", command=window.destroy).pack(anchor="e")
+
+    def open_documentation(self, filename):
+        from tkinter import messagebox
+
+        try:
+            url = documentation_url(filename)
+            if not webbrowser.open(url):
+                raise RuntimeError(f"The default browser could not be opened. Open {url} manually.")
+        except (OSError, RuntimeError, webbrowser.Error) as error:
+            logging.exception("Could not open documentation")
+            messagebox.showerror("Could not open documentation", str(error), parent=self.window)
 
 
 class LauncherWindow:
@@ -177,8 +202,9 @@ class LauncherWindow:
         ttk.Label(frame, text="MediaMongoose", font=("TkDefaultFont", 18, "bold")).pack(anchor="w")
         ttk.Label(frame, text="Your photos and videos, in your browser. Version " + VERSION).pack(anchor="w", pady=(2, 12))
 
+        ttk.Style(root).configure("Launcher.TLabelframe.Label", font=("TkDefaultFont", 14, "bold"))
         for name, title in (("standard", "Library"), ("preview", "Preview a folder")):
-            section = ttk.LabelFrame(frame, text=title, padding=12)
+            section = ttk.LabelFrame(frame, text=title, padding=12, style="Launcher.TLabelframe")
             section.pack(fill="x", pady=(0, 12))
             status, details = tk.StringVar(value="Stopped"), tk.StringVar(value="")
             ttk.Label(section, textvariable=status).pack(anchor="w")
@@ -394,6 +420,9 @@ def smoke_test(report_path):
         if report["frozen"]:
             _check_native_splash()
             report["checks"].append("native Tcl/Tk splash and setup dialog")
+            for filename in ("README.md", "INSTALL.md", "DEVELOPER.md"):
+                documentation_url(filename)
+            report["checks"].append("offline documentation")
         with tempfile.TemporaryDirectory(prefix="mediamongoose-bundle-check-") as temporary, ExitStack() as cleanup:
             base = Path(temporary)
             owner, second = SingleInstance(base / "owner"), SingleInstance(base / "owner")
