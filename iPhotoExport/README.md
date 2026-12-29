@@ -2,6 +2,9 @@
 
 Export the Apple Photos library, including items stored only in iCloud, to a folder with [osxphotos](https://github.com/RhetTbull/osxphotos).
 After the first full export, later runs add only new photos.
+MediaMongoose's Standard **Import** can now export a Photos library itself (see
+[Import from Apple Photos](../README.md#import-from-apple-photos-macos)); use this script when you
+want to keep a separate, incrementally updated export folder.
 Run the commands below from `iPhotoExport`. The script is invoked through Bash so it does not depend on
 the executable bit surviving a Windows checkout or copy. For preparing exports for the viewer, see the
 [import guidance](../.github/skills/prepare-mediaview-import/SKILL.md).

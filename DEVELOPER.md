@@ -41,7 +41,8 @@ python3 -m venv .venv
 ```
 
 The macOS dependency marker includes Cocoa Foundation bindings for cloud-locality and native Trash
-handling. Apple Photos export is a separate [developer utility](iPhotoExport/README.md).
+handling. Apple Photos Import uses the external `osxphotos` program; the older standalone
+exporter is a separate [developer utility](iPhotoExport/README.md).
 Source launches open GitHub documentation through Info; packaged apps open bundled HTML.
 
 ### Terminal entry
@@ -320,6 +321,28 @@ coordination across cloud clients/computers.
 Cancellation keeps completed commits and stops at safe boundaries; it is not full-batch Undo.
 Graceful shutdown retains recoverable jobs. Completed rows and event time are reused on resume.
 Refresh failures must not trigger repeat writes or override later user navigation.
+
+### Apple Photos sources
+
+[`apple_photos.py`](apple_photos.py) detects Photos library packages and the external `osxphotos`
+program (`OSXPHOTOS` overrides the search). Preview (`config.for_folder`) refuses a library or a folder
+inside one, `library.walk_dir` and Import scans do not descend into nested library packages, and
+`ImportJobs.start` accepts only the library package itself, only on macOS with osxphotos present.
+
+A Photos job records `origin: {"kind": "apple_photos", "library": ...}` and starts in the
+`exporting` state. osxphotos exports into the job-owned `imports/<id>/photos-export/media` with its
+export database beside it, writing `<file>.json` source sidecars through
+[`photos_sidecar.mako`](photos_sidecar.mako). The template emits descriptive fields and the legacy
+`iphoto` provider record that `import_metadata` adapts into `import_info` with `source: "iphoto"`.
+A Photos date differing from the original by more than one second is emitted as `date_source: "manual"`
+because the user set it; otherwise the date is Apple evidence resolved through `capture_dates` normally.
+Sidecars for originals osxphotos could not export are discarded and the summary's missing/error counts
+become one warning. The job then continues as an ordinary source with `exported: true`; Resume before
+that re-runs osxphotos, whose `--update` mode continues from the export database. Terminal states delete
+the staging folder; `photos-export.log` stays with the job records. The child process gets the app
+environment without frozen-Python/loader variables and is terminated on cancel or shutdown.
+The packaged app bundles the template; macOS attributes Full Disk Access and Photos Automation to
+MediaMongoose itself.
 
 ### HTTP API
 
@@ -631,6 +654,8 @@ local originals only and skips unsafe cloud reads; it can be stopped/repeated.
 
 ## Apple Photos export
 
-The independent [Apple Photos exporter](iPhotoExport/README.md) can provide source files for managed
-Import. Preserve its tracked filenames and `.osxphotos_export.db`; never reorganize the tracked
+Standard Import exports a Photos library directly; see [Apple Photos sources](#apple-photos-sources).
+The independent [Apple Photos exporter](iPhotoExport/README.md) remains for maintaining a separate,
+incrementally updated export folder that can also be imported.
+Preserve its tracked filenames and `.osxphotos_export.db`; never reorganize the tracked
 export or delete its database to fix duplicates. Import copies without changing that source.

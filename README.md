@@ -116,6 +116,22 @@ Closing the Import window leaves the job running; select Import again to reopen 
 full-batch Undo. After a server restart, **Resume import** recovers interrupted work before continuing.
 Do not delete recovery records or edit the same library from another computer during Import.
 
+### Import from Apple Photos (macOS)
+
+The files inside a `.photoslibrary` package are internal copies: derivatives lack capture dates, and
+date adjustments, titles, keywords and people exist only in the Photos database. MediaMongoose
+therefore refuses to browse a Photos library in Preview and skips libraries nested in other sources.
+
+To import one, install [osxphotos](INSTALL.md#osxphotos-optional-apple-photos-import), select
+**Import**, then **Use Apple Photos library** (or enter the library path) and **Export from Photos**.
+MediaMongoose exports originals (or the edited version, if one exists) with their Photos metadata into
+a temporary folder in the import job, then continues as an ordinary Import. Photos-adjusted dates are
+kept as manual dates. iCloud-only originals are downloaded through Photos, which can take a long time
+and needs free space for the export as well as the library copy. The Photos library is not changed.
+Live Photo videos and non-selected burst frames are not exported. The temporary export is deleted when
+the job finishes; its log remains with the import records. Items Photos cannot export are reported;
+import again later to retry them.
+
 ## Collections and export
 
 Collections are curated groups, not additional media directories. Use **New collection** or C with

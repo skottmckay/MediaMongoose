@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -16,6 +17,7 @@ import uuid
 
 from PIL import Image
 
+import apple_photos
 import capture_dates
 import config
 import import_metadata as metadata
@@ -26,7 +28,8 @@ import places
 from repo_modules import photo_id, video_convert
 
 TERMINAL = {"completed", "cancelled", "failed"}
-RUNNING = {"scanning", "planning", "importing"}
+RUNNING = {"exporting", "scanning", "planning", "importing"}
+PHOTOS_STAGING = "photos-export"
 LOCK_DIRECTORY = Path(config.APP_DIR, "import-locks")
 
 
@@ -202,7 +205,7 @@ class ImportJobs:
                     counts[row["result"]] += 1
             counts["skipped"] += job["preflight"].get("unsupported", 0)
             return {key: copy.deepcopy(job.get(key)) for key in
-                    ("id", "state", "source", "destination", "phase", "done", "total", "preflight",
+                    ("id", "state", "source", "origin", "destination", "phase", "done", "total", "preflight",
                      "duplicate_count", "first_duplicate", "date_changes")} | {
                         "counts": counts, "committed": counts["imported"] + counts["merged"],
                         "issues": copy.deepcopy(job["issues"][-100:]), "issues_total": len(job["issues"])}
@@ -219,7 +222,13 @@ class ImportJobs:
                 self.job["total"] = total
 
     def _issue(self, file, kind, error):
-        self.job["issues"].append({"file": str(file), "kind": kind, "error": str(error)})
+        file = str(file)
+        if file and self.job.get("origin"):
+            # The staging export is deleted when the job ends; name the item as it was found in Photos.
+            relative = os.path.relpath(file, self.job["source"])
+            if not relative.startswith(os.pardir) and not os.path.isabs(relative):
+                file = "Apple Photos: " + relative
+        self.job["issues"].append({"file": file, "kind": kind, "error": str(error)})
 
     def _launch(self, function):
         if self.thread is not None and self.thread.is_alive():
@@ -281,17 +290,32 @@ class ImportJobs:
             source = os.path.abspath(source)
             if _overlap(source, self.cfg.root) or _overlap(source, self.cfg.app_dir):
                 raise ValueError("Choose a source outside the library and application settings/cache directories.")
+            photos = apple_photos.library_of(source)
+            if photos is not None:
+                if os.path.normcase(source) != os.path.normcase(photos):
+                    raise ValueError("This folder is inside an Apple Photos library. Choose the library itself "
+                                     "to export it through Photos: %s" % photos)
+                if sys.platform != "darwin":
+                    raise ValueError("Apple Photos libraries can be imported only on macOS.")
+                if not apple_photos.find_osxphotos():
+                    raise ValueError("Importing from Apple Photos requires osxphotos. " + apple_photos.INSTALL_HINT)
             identity = uuid.uuid4().hex
             path = self.directory / identity / "job.json"
+            origin, state, phase = None, "scanning", "Scanning source"
+            if photos is not None:
+                # osxphotos exports into this job-owned folder; Import then copies from it as an ordinary source.
+                origin = {"kind": "apple_photos", "library": photos}
+                source = str(path.parent / PHOTOS_STAGING / "media")
+                state, phase = "exporting", "Exporting from Apple Photos"
             self.writer.acquire(str(path))
-            self.job = {"version": 1, "id": identity, "root": self.cfg.root, "source": source,
-                        "destination": self.cfg.roots[0].path, "state": "scanning", "phase": "Scanning source",
+            self.job = {"version": 1, "id": identity, "root": self.cfg.root, "source": source, "origin": origin,
+                        "destination": self.cfg.roots[0].path, "state": state, "phase": phase,
                         "event_time": dt.datetime.now(dt.timezone.utc).isoformat(),
                         "done": 0, "total": 0, "preflight": {}, "rows": [], "issues": [], "targets": {},
                         "duplicate_count": 0, "date_changes": 0, "first_duplicate": None, "policy": None}
             try:
                 self._save()
-                self._launch(self._scan)
+                self._launch(self._export if origin else self._scan)
             except Exception:
                 self.writer.release()
                 raise
@@ -364,6 +388,45 @@ class ImportJobs:
         if self.writer:
             self.writer.release()
 
+    def _export(self):
+        with self.lock:
+            self.job["state"] = "exporting"
+            self.job["phase"] = "Exporting from Apple Photos"
+            self._save()
+        staging = self._path().parent / PHOTOS_STAGING
+
+        def progress(done, total):
+            self._checkpoint("Exporting from Apple Photos; iCloud originals download as needed", done, total)
+
+        try:
+            summary = apple_photos.run_export(
+                self.job["origin"]["library"], self.job["source"], staging / "export.db",
+                self._path("photos-export.log"), cancelled=self.cancelled, progress=progress)
+        except apple_photos.Cancelled:
+            raise Cancelled() from None
+        except apple_photos.ExportError as error:
+            raise ValueError(str(error)) from None
+        self._checkpoint()
+        # Photos still writes sidecars for originals it could not export; the summary warning covers them.
+        for folder, _, names in os.walk(self.job["source"]):
+            present = set(names)
+            for name in names:
+                stem, extension = os.path.splitext(name)
+                if extension.lower() == ".json" and library.kind_of(stem) and stem not in present:
+                    os.unlink(os.path.join(folder, name))
+        with self.lock:
+            self.job["export_summary"] = summary
+            unexported = sum(int(n) for n in re.findall(r"(?:missing|error): (\d+)", summary))
+            if unexported:
+                self._issue(self.job["origin"]["library"], "warning",
+                            "%d items could not be exported from Photos and remain only there; import again later "
+                            "to retry them. Details: %s" % (unexported, self._path("photos-export.log")))
+            self.job["exported"] = True
+            self.job["state"] = "scanning"
+            self.job["phase"] = "Scanning source"
+            self._save()
+        self._scan()
+
     def _scan(self):
         rows, unsupported, cloud, size, videos = [], 0, 0, 0, 0
 
@@ -374,7 +437,11 @@ class ImportJobs:
             self._checkpoint()
             directories.sort()
             for name in list(directories):
-                if _linked(os.path.join(folder, name)):
+                if apple_photos.is_library_name(name):
+                    directories.remove(name)
+                    self._issue(os.path.join(folder, name), "skipped",
+                                "Apple Photos library skipped; import the library on its own to export it through Photos.")
+                elif _linked(os.path.join(folder, name)):
                     directories.remove(name)
                     self._issue(os.path.join(folder, name), "skipped", "Linked directories are not imported.")
             media_names = [name for name in names if library.kind_of(name) and not name.startswith("._")]
@@ -427,7 +494,10 @@ class ImportJobs:
             if videos and not (self.app.media.ffprobe and self.app.media.ffmpeg):
                 self._issue("", "warning", "Video imports require FFmpeg/ffprobe; install them and restart before importing videos.")
             self.job["state"] = "preflight"
-            self.job["phase"] = "Confirm copying into the global library; sources remain unchanged"
+            self.job["phase"] = ("Confirm copying the Photos export into the global library; the Photos library "
+                                 "remains unchanged and the temporary export is removed when the import ends"
+                                 if self.job.get("origin") else
+                                 "Confirm copying into the global library; sources remain unchanged")
             self._save()
 
     def _digest(self, path, *, download=False):
@@ -988,7 +1058,9 @@ class ImportJobs:
                 else:
                     self._rollback(operation)
         self._refresh_index()
-        if not self.job.get("confirmed"):
+        if self.job.get("origin") and not self.job.get("exported"):
+            self._export()
+        elif not self.job.get("confirmed"):
             self._scan()
         elif not self.job.get("planned"):
             self._plan()
@@ -1002,3 +1074,7 @@ class ImportJobs:
         for path in self._path().parent.glob("payload-*"):
             if path.is_file() and path.parent == self._path().parent:
                 path.unlink()
+        staging = self._path().parent / PHOTOS_STAGING
+        if self.job.get("origin") and staging.is_dir() and not _linked(staging):
+            # Finished Photos jobs keep their log and records, not the exported copies.
+            shutil.rmtree(staging)

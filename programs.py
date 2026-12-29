@@ -30,8 +30,9 @@ def find(name, app_bundles=()):
         return None
     if sys.platform != "darwin":
         return None
-    folders = ["/opt/homebrew/bin", "/usr/local/bin"]
     home = os.path.expanduser("~")
+    # Finder launches get a minimal PATH; uv/pipx tools such as osxphotos install into ~/.local/bin.
+    folders = ["/opt/homebrew/bin", "/usr/local/bin", os.path.join(home, ".local", "bin")]
     for application in app_bundles:
         for base in ("/Applications", os.path.join(home, "Applications")):
             folders.extend((os.path.join(base, application, "Contents", "MacOS"),

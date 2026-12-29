@@ -3,17 +3,22 @@ import {api} from './api.js';
 import {el, modal, modalOpen, setButton, toast, fmtNumber, fmtSize} from './ui.js';
 import {captureView, invalidateLibrary, refreshCollections, loadList} from './navigation.js';
 
-const pollingStates = new Set(['scanning', 'preflight', 'planning', 'awaiting_preference', 'importing']);
+const pollingStates = new Set(['exporting', 'scanning', 'preflight', 'planning', 'awaiting_preference', 'importing']);
 const resumableStates = new Set(['interrupted', 'recovery_required']);
 const labels = {
-  scanning: 'Scanning source', preflight: 'Ready to copy', planning: 'Checking for duplicates',
+  exporting: 'Exporting from Apple Photos', scanning: 'Scanning source', preflight: 'Ready to copy', planning: 'Checking for duplicates',
   awaiting_preference: 'Choose a duplicate preference', importing: 'Importing',
   completed: 'Import completed', cancelled: 'Import cancelled', failed: 'Import failed',
   interrupted: 'Import interrupted', recovery_required: 'Import needs recovery',
 };
 let initialized = false, token = null, job = null, dialog = null, timer = null;
+let photos = null;
 let busy = false, failure = '', requestRevision = 0, libraryVersion = 0, libraryUpdated = 0;
 const choices = {source: '', allow_download: false, prefer: 'existing', update_dates: false};
+
+export function isPhotosLibrary(path) {
+  return /\.photos?library(?:[\\/]|$)/i.test(path.trim().replace(/[\\/]+$/, ''));
+}
 
 function syncButton() {
   const button = document.getElementById('btn-import');
@@ -95,6 +100,7 @@ async function discover() {
     if (revision !== requestRevision) return;
     if (!data.token) throw new Error('The server did not provide import authorization. Retry or reload the page.');
     token = data.token;
+    photos = data.photos || null;
     await receive(data.job);
   } catch (error) {
     if (revision === requestRevision) showFailure(error);
@@ -192,24 +198,46 @@ function buildStage(context) {
   };
   if (!job) {
     fields.source = el('input', {id: 'import-source', type: 'text', value: choices.source,
-      placeholder: 'Absolute folder path', autofocus: true, autocomplete: 'off'});
+      placeholder: 'Absolute folder path', autofocus: true, autocomplete: 'off',
+      oninput: () => syncSourceKind(context)});
     fields.validation = el('p', {class: 'import-error', role: 'alert'});
+    fields.photosNote = el('p', {class: 'hint'});
     stage.append(el('label', {for: 'import-source'}, 'Source folder on this computer'),
-      fields.source, fields.validation);
+      fields.source, fields.validation, fields.photosNote);
     context.controls.push(fields.source);
+    if (photos) {
+      const choose = el('button', {type: 'button', onclick: () => {
+        fields.source.value = photos.library;
+        syncSourceKind(context);
+        fields.source.focus();
+      }}, 'Use Apple Photos library');
+      choose.hidden = !photos.library;
+      stage.append(el('div', {class: 'modal-buttons'}, choose));
+      context.controls.push(choose);
+    }
     action('Scan source', () => submit(), true);
+    fields.start = context.controls[context.controls.length - 1];
+    syncSourceKind(context);
     return;
   }
   fields.progress = el('p', {'aria-live': 'polite'});
   fields.counts = el('p', {class: 'import-counts'});
   stage.append(fields.progress);
-  if (job.state === 'preflight') {
+  if (job.state === 'exporting') {
+    stage.append(el('p', {class: 'hint'}, 'Photos may open to download iCloud originals. Keep the Mac awake and online; '
+      + 'cancelling stops the export without importing anything, and a later import starts the export again.'));
+  } else if (job.state === 'preflight') {
     fields.preflight = el('p');
-    const download = checkbox('Allow downloading cloud-only photos, videos and metadata', choices.allow_download);
-    fields.download = download.input;
-    stage.append(fields.preflight, download.row,
-      el('p', {class: 'hint'}, 'Leave this unchecked to skip cloud-only items. Confirm to copy into the library.'));
-    context.controls.push(fields.download);
+    stage.append(fields.preflight);
+    if (job.origin) {
+      stage.append(el('p', {class: 'hint'}, 'Confirm to copy the exported items into the library.'));
+    } else {
+      const download = checkbox('Allow downloading cloud-only photos, videos and metadata', choices.allow_download);
+      fields.download = download.input;
+      stage.append(download.row,
+        el('p', {class: 'hint'}, 'Leave this unchecked to skip cloud-only items. Confirm to copy into the library.'));
+      context.controls.push(fields.download);
+    }
     action('Copy to library', () => submit('continue'), true);
   } else if (job.state === 'awaiting_preference') {
     fields.duplicates = el('p');
@@ -249,10 +277,24 @@ function buildStage(context) {
   }
 }
 
+function syncSourceKind(context) {
+  const fields = context.fields;
+  const library = isPhotosLibrary(fields.source.value);
+  fields.start.textContent = library ? 'Export from Photos' : 'Scan source';
+  fields.photosNote.hidden = !library;
+  fields.photosNote.textContent = !library ? ''
+    : !photos ? 'Apple Photos libraries can be imported only on macOS.'
+    : !photos.osxphotos ? `Importing from Apple Photos requires osxphotos. ${photos.install}`
+    : 'MediaMongoose exports this library with osxphotos into a temporary folder, downloading iCloud '
+      + 'originals through Photos as needed, then asks you to confirm the copy. Photos keeps its own '
+      + 'copies; the temporary export is removed afterwards. This can take hours and needs free space '
+      + 'for the export. MediaMongoose needs Full Disk Access and permission to control Photos.';
+}
+
 function render() {
   const context = dialog;
   if (!context) return;
-  const stageKey = job ? `${job.id}:${job.state}` : 'source';
+  const stageKey = job ? `${job.id}:${job.state}` : `source:${JSON.stringify(photos)}`;
   if (context.stageKey !== stageKey) {
     if (context.jobId === job?.id) rememberChoices();
     context.jobId = job?.id;
@@ -263,7 +305,8 @@ function render() {
   const fields = context.fields;
   context.destination.textContent = job?.destination ? `Library destination: ${job.destination}`
     : 'Destination: your library’s Media folder, never the currently selected curated collection.';
-  context.source.textContent = job?.source ? `Source: ${job.source}` : '';
+  context.source.textContent = job?.origin?.library ? `Source: Apple Photos library ${job.origin.library}`
+    : job?.source ? `Source: ${job.source}` : '';
   context.source.hidden = !job?.source;
   context.status.textContent = busy ? 'Checking import…' : job ? labels[job.state] || job.state : 'Choose a source folder';
   context.error.textContent = failure;

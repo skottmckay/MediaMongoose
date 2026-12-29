@@ -35,6 +35,7 @@ from dataclasses import dataclass
 import pillow_heif
 from PIL import Image
 
+import apple_photos
 import places
 import programs
 from capture_dates import valid_date
@@ -363,7 +364,9 @@ def walk_dir(top):
         for e in entries:
             try:
                 if e.is_dir():
-                    stack.append(e.path)
+                    # Photos library packages hold internal copies; Import exports them through Photos instead.
+                    if not apple_photos.is_library_name(e.name):
+                        stack.append(e.path)
                     continue
                 st = e.stat()
             except OSError:

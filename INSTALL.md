@@ -102,6 +102,25 @@ If the build fails, consult the tap's troubleshooting instructions.
 All eight command-line tools are required: `pto_gen`, `cpfind`, `cpclean`, `checkpto`,
 `autooptimiser`, `pano_modify`, `nona` and `enblend`.
 
+### osxphotos: optional Apple Photos import
+
+On macOS, [osxphotos](https://github.com/RhetTbull/osxphotos) (MIT licensed) lets **Import** export
+an Apple Photos library with its metadata. It is a separate program, not part of the app. Install it
+with [uv](https://docs.astral.sh/uv/):
+
+```sh
+brew install uv
+uv tool install --python 3.13 osxphotos
+```
+
+MediaMongoose finds `osxphotos` on PATH, in `~/.local/bin` (uv's default) and in Homebrew folders;
+set `OSXPHOTOS` to its full path otherwise. Restart MediaMongoose and check **Info** for
+**Apple Photos import available**.
+
+The first export asks macOS for access. Allow MediaMongoose under System Settings > Privacy & Security >
+**Full Disk Access** (to read the library) and **Automation** > Photos (to download iCloud originals),
+then restart it. Unsigned development builds may ask again after each rebuild.
+
 ## First-run library setup
 
 1. Select **Start library** in the launcher.

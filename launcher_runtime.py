@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 
+import apple_photos
 import config
 import panorama
 import programs
@@ -288,4 +289,8 @@ def dependency_status():
         panorama_status = "Panoramas available: Hugin tools found."
     except panorama.PanoramaError as error:
         panorama_status = "Panoramas optional: %s" % error
-    return video_status + "\n" + panorama_status
+    lines = [video_status, panorama_status]
+    if sys.platform == "darwin":
+        lines.append("Apple Photos import available: osxphotos found." if apple_photos.find_osxphotos()
+                     else "Apple Photos import optional: osxphotos not found. " + apple_photos.INSTALL_HINT)
+    return "\n".join(lines)

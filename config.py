@@ -12,6 +12,8 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 
+import apple_photos
+
 
 def _default_app_base(platform, home, local_app_data):
     if platform == "darwin":
@@ -70,6 +72,11 @@ def _directory_root(folder):
     folder = os.path.abspath(folder)
     if not os.path.isdir(folder):
         raise ValueError("not a folder: %s" % folder)
+    photos = apple_photos.library_of(folder)
+    if photos is not None:
+        raise ValueError("%s is an Apple Photos library. Its files are internal copies whose dates and details "
+                         "live in Photos' database, so it cannot be previewed. Use Import in a Standard library "
+                         "to export it through Photos." % photos)
     name = os.path.basename(folder.rstrip("\\/")) or folder.rstrip("\\/") or folder
     return Root(name, folder)
 

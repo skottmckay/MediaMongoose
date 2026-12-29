@@ -246,6 +246,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 root = Path({str(ROOT)!r})
 datas = [(str(root / "LICENSE"), "."),
          (str(root / "logo.png"), "."),
+         (str(root / "photos_sidecar.mako"), "."),
          ({str(Path(notices).parent / "docs")!r}, "docs"),
          ({str(notices)!r}, "third_party")]
 datas += {list(tk_resources)!r}
@@ -349,7 +350,7 @@ def verify_package(archive, inventory, work, target, version):
         executable = app / (NAME + ".exe")
     if not executable.is_file():
         raise ValueError(f"Extracted ZIP is missing its executable: {executable}")
-    files = [(ROOT / name, resources / name) for name in ("LICENSE", "logo.png")]
+    files = [(ROOT / name, resources / name) for name in ("LICENSE", "logo.png", "photos_sidecar.mako")]
     files += [(path, resources / path.relative_to(ROOT))
               for path in sorted((ROOT / "static").rglob("*"))
               if path.is_file() and path.suffix.lower() in STATIC_EXTENSIONS]

@@ -118,6 +118,11 @@ Stop only owned helpers. Source cleanup is separate and requires explicit approv
 
 ## Apple Photos export sources
 
+Standard Import accepts a `.photoslibrary` package directly on macOS when `osxphotos` is installed:
+it exports into job-owned staging, then imports it as an ordinary source and deletes the staging
+when the job ends. Choose the library itself, never a folder inside it, and never browse its
+internal files as media. Exporting a real library needs the same approval as importing it.
+
 The independent [Apple Photos exporter](../../../iPhotoExport/README.md) can provide source files.
 Preserve its tracked filenames and `.osxphotos_export.db`; never reorganize the tracked export or
 delete its database to work around duplicates. Import copies from it without changing the source.

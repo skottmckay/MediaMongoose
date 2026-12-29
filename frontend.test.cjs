@@ -586,6 +586,36 @@ test('Standard empty grid offers Import and one batch preference/date choice aft
   await closed;
 });
 
+test('Import offers the Apple Photos library and exports it before the usual copy confirmation', async () => {
+  const library = '/Users/me/Pictures/Photos Library.photoslibrary';
+  const h = await browser({boot: true});
+  h.route('GET', '/api/import', () => ({job: null, token: 'import-token',
+    photos: {library, osxphotos: true, install: 'Install osxphotos.'}}));
+  const imports = await h.load('imports.js');
+  assert.equal(imports.isPhotosLibrary(library + '/'), true);
+  assert.equal(imports.isPhotosLibrary('/Users/me/Old/iPhoto Library.photolibrary/Masters'), true);
+  assert.equal(imports.isPhotosLibrary('/Users/me/Pictures/Exports'), false);
+  const closed = imports.openImport();
+  await nextTurn();
+  await button(h.modal(), 'Use Apple Photos library').fire('click');
+  assert.equal(h.get('import-source').value, library);
+  assert.match(h.modal().textContent, /Full Disk Access/);
+  const origin = {kind: 'apple_photos', library};
+  h.route('POST', '/api/import', () => importJob('exporting', {origin, source: '/app/imports/x/photos-export/media'}));
+  await button(h.modal(), 'Export from Photos').fire('click');
+  assert.equal(h.calls.find(c => c.method === 'POST' && c.url === '/api/import').body.source, library);
+  assert.match(h.modal().textContent, /Exporting from Apple Photos/);
+  assert.match(h.modal().textContent, /Source: Apple Photos library \/Users\/me\/Pictures/);
+  h.route('GET', '/api/import/' + 'a'.repeat(32), () => importJob('preflight', {origin}));
+  await h.runTimers(500);
+  assert.doesNotMatch(h.modal().textContent, /Allow downloading cloud-only/);
+  h.route('POST', '/api/import/' + 'a'.repeat(32) + '/continue', () => importJob('importing', {origin}));
+  await button(h.modal(), 'Copy to library').fire('click');
+  assert.deepEqual(h.calls.find(c => c.url.endsWith('/continue')).body, {allow_download: false, token: 'import-token'});
+  await button(h.modal(), 'Close').fire('click');
+  await closed;
+});
+
 test('Import reconnect reads status instead of repeating a lost start request and closing only stops polling', async () => {
   const h = await browser();
   h.seed([row('A')]);

@@ -3023,6 +3023,16 @@ class FolderTests(unittest.TestCase):
         self.assertTrue(cfg.collections_dir.startswith(self.app_dir))
         self.assertNotEqual((cfg.app_dir, cfg.collections_dir), (other.app_dir, other.collections_dir))
 
+    def test_photos_libraries_are_refused_as_folders_and_not_browsed_inside_other_folders(self):
+        package = os.path.join(self.folder, "Photos Library.photoslibrary")
+        write_jpeg(os.path.join(package, "resources", "derivatives", "c.jpg"), "2012:01:01 01:01:01", (3, 3, 3))
+        for refused in (package, os.path.join(package, "resources")):
+            with self.assertRaisesRegex(ValueError, "Apple Photos library"):
+                config.for_folder(refused, app_dir=self.app_dir)
+        cfg = config.for_folder(self.folder, app_dir=self.app_dir)
+        names = sorted(name for _, files in library.walk_dir(cfg.roots[0].path) for name in files)
+        self.assertEqual(names, ["a.jpg", "b.jpg"])
+
     def test_the_cache_of_a_folder_is_apart_from_the_libraries_and_from_its_collections(self):
         cfg = config.for_folder(self.folder, app_dir=self.app_dir)
         folder_caches = os.path.join(self.app_dir, config.FOLDER_CACHE)

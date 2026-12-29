@@ -609,6 +609,131 @@ class ImportServiceTests(unittest.TestCase):
         self.assertEqual(reimport["counts"]["merged"], 1, reimport)
         self.assertEqual(len(list(Path(self.cfg.roots[0].path).rglob("*.mp4"))), 1)
 
+    def fake_osxphotos(self, mode="ok"):
+        """An osxphotos stand-in that exports one generated photo with a template-shaped sidecar."""
+        fixture = self.base / "photos-fixture.jpg"
+        write_jpeg(str(fixture), "2017:01:15 09:28:36", offset="+09:00")
+        script = self.base / "osxphotos"
+        script.write_text("#!%s\n" % sys.executable + """
+import json, os, shutil, sys, time
+args = sys.argv[1:]
+with open(%r, "a", encoding="utf-8") as calls:
+    calls.write(json.dumps(args) + "\\n")
+mode = open(%r, encoding="utf-8").read().strip()
+if mode == "denied":
+    print("Error: Operation not permitted")
+    sys.exit(1)
+print("Exporting 1 photos to " + args[1] + "...", flush=True)
+if mode == "slow":
+    time.sleep(60)
+folder = os.path.join(args[1], "2017", "01")
+os.makedirs(folder, exist_ok=True)
+target = os.path.join(folder, "IMG_0001.jpg")
+shutil.copy2(%r, target)
+with open(target + ".json", "w", encoding="utf-8") as sidecar:
+    json.dump({"title": "Beach", "description": "", "tags": ["holiday"], "people": ["Ann"],
+               "date_taken": "2017-01-15T09:28:36+09:00", "date_source": "iphoto",
+               "date_timezone_source": "iphoto",
+               "iphoto": {"asset_uuid": "ABC-123", "original_filename": "IMG_0001.JPG",
+                          "date_taken": "2017-01-15T09:28:36+09:00"}}, sidecar)
+print("Exporting IMG_0001.JPG (IMG_0001.jpg) (1/1)", flush=True)
+with open(os.path.join(folder, "IMG_0002.jpg.json"), "w", encoding="utf-8") as orphan:
+    json.dump({"title": "Missing original"}, orphan)
+print("Processed: 1 photo, exported: 1, missing: 1, error: 0", flush=True)
+""" % (str(self.base / "osxphotos-calls.txt"), str(self.base / "osxphotos-mode"), str(fixture)), encoding="utf-8")
+        script.chmod(0o755)
+        (self.base / "osxphotos-mode").write_text(mode, encoding="utf-8")
+        patch = mock.patch.dict(os.environ, {"OSXPHOTOS": str(script)})
+        patch.start()
+        self.addCleanup(patch.stop)
+        photos = self.base / "Photos Library.photoslibrary"
+        photos.mkdir(exist_ok=True)
+        return photos
+
+    @unittest.skipUnless(sys.platform == "darwin", "Apple Photos export runs only on macOS")
+    def test_apple_photos_library_exports_to_job_staging_then_imports_and_discards_staging(self):
+        photos = self.fake_osxphotos()
+        started = self.manager.start(str(photos))
+        self.assertEqual(started["origin"], {"kind": "apple_photos", "library": str(photos)})
+        preflight = wait(self.manager, "preflight")
+        self.assertEqual(preflight["preflight"]["supported"], 1)
+        self.assertEqual(preflight["preflight"]["unsupported"], 0)
+        self.assertEqual([issue["kind"] for issue in preflight["issues"]], ["warning"])
+        self.assertIn("1 items could not be exported", preflight["issues"][0]["error"])
+        self.assertEqual(preflight["issues"][0]["file"], str(photos))
+        args = json.loads((self.base / "osxphotos-calls.txt").read_text(encoding="utf-8"))
+        self.assertEqual(args[args.index("--library") + 1], str(photos))
+        self.assertTrue(args[args.index("--exportdb") + 1].startswith(str(self.manager._path().parent)))
+        self.manager._issue(Path(preflight["source"], "2017", "01", "IMG_0001.jpg"), "needs_review", "check")
+        self.assertEqual(self.manager.job["issues"].pop()["file"],
+                         "Apple Photos: " + os.path.join("2017", "01", "IMG_0001.jpg"))
+        self.manager.proceed(preflight["id"])
+        completed = wait(self.manager, "completed")
+        self.assertEqual(completed["counts"]["imported"], 1, completed)
+        media, = self.managed()
+        self.assertTrue(media.name.startswith("20170115-092836."))
+        data = library.read_sidecar(str(media.with_suffix(".json")))
+        self.assertEqual((data["title"], data["tags"], data["people"]), ("Beach", ["holiday"], ["Ann"]))
+        self.assertEqual(data["date_taken"], "2017-01-15T09:28:36+09:00")
+        self.assertIn("iphoto", [record["source"] for record in data["import_info"]])
+        self.assertFalse((self.manager._path().parent / import_service.PHOTOS_STAGING).exists())
+        self.assertIn("Processed: 1 photo", self.manager._path("photos-export.log").read_text(encoding="utf-8"))
+        self.assertEqual(list(photos.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Apple Photos export runs only on macOS")
+    def test_apple_photos_rejects_inner_folders_missing_tool_and_reports_permissions(self):
+        photos = self.fake_osxphotos("denied")
+        inner = photos / "originals"
+        inner.mkdir()
+        with self.assertRaisesRegex(ValueError, "inside an Apple Photos library"):
+            self.manager.start(str(inner))
+        with mock.patch.dict(os.environ, {"OSXPHOTOS": str(self.base / "missing")}):
+            with self.assertRaisesRegex(ValueError, "requires osxphotos.*uv tool install"):
+                self.manager.start(str(photos))
+        self.manager.start(str(photos))
+        failed = None
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            failed = self.manager.status()
+            if failed["state"] == "failed":
+                break
+            time.sleep(0.01)
+        self.assertEqual(failed["state"], "failed")
+        self.assertIn("Full Disk Access", json.dumps(failed))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Apple Photos export runs only on macOS")
+    def test_apple_photos_cancel_stops_export_and_restart_resumes_it(self):
+        photos = self.fake_osxphotos("slow")
+        started = self.manager.start(str(photos))
+        deadline = time.monotonic() + 30
+        while "Exporting" not in self.manager._path("photos-export.log").read_text(encoding="utf-8") \
+                if self.manager._path("photos-export.log").exists() else True:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        began = time.monotonic()
+        self.manager.close()
+        self.assertLess(time.monotonic() - began, 15)
+        (self.base / "osxphotos-mode").write_text("ok", encoding="utf-8")
+        restarted = application.App(self.cfg)
+        self.addCleanup(restarted.close)
+        restarted.index.scan()
+        jobs = restarted.imports
+        self.assertEqual(jobs.status()["state"], "interrupted")
+        jobs.resume(started["id"])
+        self.assertEqual(wait(jobs, "preflight")["preflight"]["supported"], 1)
+        self.assertEqual(len((self.base / "osxphotos-calls.txt").read_text(encoding="utf-8").splitlines()), 2)
+        jobs.cancel(started["id"])
+        self.assertFalse((jobs._path().parent / import_service.PHOTOS_STAGING).exists())
+
+    def test_nested_photos_library_in_ordinary_source_is_skipped(self):
+        self.photo()
+        nested = self.source / "Old.photoslibrary" / "originals"
+        nested.mkdir(parents=True)
+        write_jpeg(str(nested / "inner.jpg"), "2018:01:01 00:00:00", colour=(9, 9, 9))
+        preflight = self.preflight()
+        self.assertEqual(preflight["preflight"]["supported"], 1)
+        self.assertTrue(any("Apple Photos library skipped" in issue["error"] for issue in preflight["issues"]))
+
 
 class ImportApiTests(unittest.TestCase):
     def setUp(self):

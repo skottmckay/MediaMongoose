@@ -24,6 +24,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+import apple_photos
 import collection_store
 import config
 import import_service
@@ -248,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def import_status(self, query):
         manager = self.app.imports
-        self.send_json({"job": manager.status(), "token": manager.token})
+        self.send_json({"job": manager.status(), "token": manager.token, "photos": apple_photos.status()})
 
     def import_job(self, query, identity):
         self.send_json(self.app.imports.status(identity))

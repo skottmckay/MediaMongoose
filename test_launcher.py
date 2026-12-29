@@ -515,7 +515,7 @@ Write-Output "<hello>"
     def _zip_fixture(self, base):
         root, dist, work = base / "source", base / "dist", base / "work"
         resources = dist / "MediaMongoose" / "_internal"
-        for name in ("LICENSE", "logo.png", "static/app.js"):
+        for name in ("LICENSE", "logo.png", "photos_sidecar.mako", "static/app.js"):
             source = root / name
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_bytes(("fixture " + name).encode())
@@ -660,6 +660,7 @@ Write-Output "<hello>"
                     self.assertEqual(image.getpixel((largest // 2, largest // 2))[3], 255)
                 spec = build_app.spec_text(Path(folder, "notices"), "9.9", target, icon=icon)
                 self.assertIn(f"icon={str(icon)!r}", spec)
+                self.assertIn('(str(root / "photos_sidecar.mako"), ".")', spec)
 
     def _fake_build(self, root, pyinstaller_ok=True):
         def run(command, **kwargs):
