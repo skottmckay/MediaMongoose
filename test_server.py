@@ -3231,6 +3231,35 @@ class FolderTests(unittest.TestCase):
                 server.main(["--folder", os.path.join(self.folder, "missing")])
 
 
+class LoopbackBindingTests(unittest.TestCase):
+    def test_setup_and_library_servers_start_without_reverse_dns(self):
+        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("reverse DNS is unavailable")) as lookup:
+            for setup in (True, False):
+                with self.subTest(setup=setup):
+                    v = Viewer()
+                    try:
+                        if setup:
+                            path = Path(v.tmp.name, "setup-app", "config.json")
+                            v.server = server.make_setup_server(str(path), port=0)
+                        else:
+                            v.server = server.make_server(v.cfg, port=0, scan=False)
+                        v.thread = threading.Thread(target=v.server.serve_forever, daemon=True)
+                        v.thread.start()
+                        host, port = v.server.server_address
+                        v.url = "http://%s:%d" % (host, port)
+                        self.assertEqual(v.server.server_name, "127.0.0.1")
+                        self.assertEqual(v.server.server_port, port)
+                        self.assertGreater(port, 0)
+                        status, data = v.json("GET", "/api/status")
+                        self.assertEqual(status, 200)
+                        self.assertEqual(data["state"], "setup" if setup else "idle")
+                        with self.assertRaises(OSError):
+                            server.make_server(None, port=port)
+                    finally:
+                        v.close()
+            lookup.assert_not_called()
+
+
 class SetupTests(unittest.TestCase):
     def setUp(self):
         self.v = v = Viewer()

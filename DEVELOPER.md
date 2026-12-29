@@ -44,6 +44,9 @@ and conversions to reach safe closure, then releases resources. Browser-tab clos
 The server binds `127.0.0.1`, validates Host headers and requires `X-Viewer: 1` for changes.
 Setup and Import additionally check browser origin and session tokens. This is not a hosted
 multi-user service and must not be exposed with port forwarding.
+Binding stores the numeric loopback host and actual port without HTTPServer's reverse-DNS lookup,
+so startup does not depend on the host resolver. Socket binding and Windows exclusive-port checks
+remain enforced.
 
 ## Storage and caches
 
